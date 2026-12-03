@@ -1,0 +1,7 @@
+.env
+.env.*
+.idea/
+*.key
+*.pem
+*.p12
+*.pfx

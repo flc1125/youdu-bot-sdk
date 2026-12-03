@@ -1,0 +1,43 @@
+// Package youdubot connects Go programs to Youdu digital employees (bots).
+//
+// A [Client] maintains an authenticated WebSocket connection for messages and
+// session events. It also sends messages and transfers media.
+//
+// # Connecting and handling callbacks
+//
+// Create a client with [New] and start it with [Client.Run]. A [Handler]
+// receives messages. A handler that also implements [EventHandler] receives
+// session events. Use [Client.WaitReady] to wait for authentication and
+// [Client.Status] to inspect the current connection state.
+//
+//	client, err := youdubot.New("https://youdu.example.com:7443", botID, secret,
+//		youdubot.WithLogger(slog.Default()),
+//	)
+//	if err != nil {
+//		return err
+//	}
+//	return client.Run(ctx, youdubot.HandlerFunc(func(ctx context.Context, m *youdubot.Message) {
+//		if m.Chat.Type == youdubot.ChatGroup && !m.Mentioned {
+//			return
+//		}
+//		if err := client.Reply(ctx, m, youdubot.Text("Got it")); err != nil {
+//			slog.WarnContext(ctx, "reply failed", "error", err)
+//		}
+//	}))
+//
+// # Sending messages and media
+//
+// Use [SingleChat] or [GroupChat] to specify the destination for [Client.Send].
+//
+//	err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
+//
+// To send a local file, call [Client.Upload] and pass the returned [Media] to
+// [Client.Send] or [Client.Reply]. Use [Client.Download] to read an attachment
+// from an incoming message.
+//
+//	media, err := client.Upload(ctx, youdubot.MediaImage, "chart.png", file)
+//	if err != nil {
+//		return err
+//	}
+//	err = client.Send(ctx, youdubot.SingleChat(userID), media)
+package youdubot

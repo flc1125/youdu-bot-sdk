@@ -1,0 +1,113 @@
+package youdubot
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/flc1125/youdu-bot-sdk/internal/wire"
+)
+
+func callback(body string) wire.Frame {
+	return wire.Frame{Cmd: wire.CmdMessage, Headers: wire.Headers{ReqID: "cb-1"}, Body: json.RawMessage(body)}
+}
+
+func TestParseTextMessage(t *testing.T) {
+	t.Parallel()
+
+	m, err := parseMessage(callback(`{
+		"msgId":"m-1","chatType":"group","chatId":"{g}","msgType":"text","createTime":1760000000000,
+		"from":{"userId":9007199254740993,"account":"demo","name":"Test User"},
+		"text":{"content":"hello"},"raw":{"decoded":{"atUser":[71]}}}`), "71")
+	require.NoError(t, err)
+	assert.Equal(t, "m-1", m.ID)
+	assert.Equal(t, MessageText, m.Type)
+	assert.Equal(t, GroupChat("{g}"), m.Chat)
+	assert.Equal(t, Sender{UserID: "9007199254740993", Account: "demo", Name: "Test User"}, m.Sender)
+	assert.Equal(t, "hello", m.Text)
+	assert.True(t, m.Mentioned)
+	assert.Equal(t, time.UnixMilli(1760000000000), m.Time)
+	assert.Equal(t, "cb-1", m.reqID)
+}
+
+func TestParseMediaMessage(t *testing.T) {
+	t.Parallel()
+
+	m, err := parseMessage(callback(`{
+		"msgId":"m-2","chatType":"single","msgType":"image","from":{"userId":"42"},
+		"media":[{"mediaId":"img-1","name":"a.png","size":"2048","width":10,"height":20},{"name":"no-id"}]}`), "")
+	require.NoError(t, err)
+	assert.Equal(t, MessageImage, m.Type)
+	assert.Equal(t, SingleChat("42"), m.Chat, "single chats without chatId use the sender ID")
+	assert.Equal(t, []Media{{Kind: MediaImage, ID: "img-1", Name: "a.png", Size: 2048, Width: 10, Height: 20}}, m.Media)
+
+	m, err = parseMessage(callback(`{"chatId":"42","file":{"mediaId":"f-1","name":"r.pdf"}}`), "")
+	require.NoError(t, err)
+	assert.Equal(t, MessageFile, m.Type, "msgType is inferred from the attachments when missing")
+	assert.Equal(t, []Media{{Kind: MediaFile, ID: "f-1", Name: "r.pdf"}}, m.Media)
+
+	m, err = parseMessage(callback(`{"chatId":"42","msgType":"Sticker","media":[{"mediaId":"x"}]}`), "")
+	require.NoError(t, err)
+	assert.Equal(t, MessageType("sticker"), m.Type, "unknown types are kept as is")
+	assert.Equal(t, MediaFile, m.Media[0].Kind)
+}
+
+func TestGroupMentionFailsClosedWithoutGID(t *testing.T) {
+	t.Parallel()
+
+	m, err := parseMessage(callback(`{"chatType":"group","chatId":"g","raw":{"decoded":{"atUser":[""]}}}`), "")
+	require.NoError(t, err)
+	assert.False(t, m.Mentioned)
+
+	m, err = parseMessage(callback(`{"chatType":"single","chatId":"71","raw":{"decoded":{"atUser":[71]}}}`), "71")
+	require.NoError(t, err)
+	assert.False(t, m.Mentioned, "only group messages can mention the bot")
+}
+
+func TestOutboundContent(t *testing.T) {
+	t.Parallel()
+
+	body, err := Text("hi").outbound()
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"msgType":"text","text":{"content":"hi"}}`, mustJSON(t, body))
+
+	body, err = Media{Kind: MediaVideo, ID: "v-1", Name: "a.mp4", Size: 9, Duration: 3}.outbound()
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"msgType":"video","video":{"mediaId":"v-1","name":"a.mp4","size":9,"duration":3}}`, mustJSON(t, body))
+
+	for _, bad := range []Content{Text(" \n"), Media{Kind: MediaImage}, Media{Kind: "sticker", ID: "x"}} {
+		_, err := bad.outbound()
+		assert.Error(t, err)
+	}
+}
+
+func TestParseEvent(t *testing.T) {
+	t.Parallel()
+
+	e, err := parseEvent(wire.Frame{Body: json.RawMessage(
+		`{"eventType":"sessionUpdated","sessionId":"{g}","data":{"type":"group","title":"","oldSession":{"title":"Old Name"}}}`)})
+	require.NoError(t, err)
+	assert.Equal(t, &Event{Type: EventSessionUpdate, Chat: GroupChat("{g}"), Title: "Old Name", Raw: e.Raw}, e)
+
+	e, err = parseEvent(wire.Frame{Body: json.RawMessage(`{"event_type":"session_create","session_id":"8","data":{"title":"t"}}`)})
+	require.NoError(t, err)
+	assert.Equal(t, EventSessionCreate, e.Type)
+	assert.Equal(t, SingleChat("8"), e.Chat)
+
+	for input, want := range map[string]EventType{
+		"session_destroy": EventSessionDestroy, "SessionDestroyed": EventSessionDestroy,
+		"session-create": EventSessionCreate, "memberJoined": "member_joined",
+	} {
+		assert.Equal(t, want, normalizeEventType(input), input)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	require.NoError(t, err)
+	return string(data)
+}

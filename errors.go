@@ -1,0 +1,61 @@
+package youdubot
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/flc1125/youdu-bot-sdk/internal/wire"
+)
+
+var (
+	// ErrAlreadyStarted is returned by a second start with [Client.Run].
+	ErrAlreadyStarted = errors.New("youdubot: client has already been started")
+	// ErrClosed is wrapped by operations that require a connection after
+	// [Client.Run] stops. The returned error also wraps the reason Run exited.
+	ErrClosed = errors.New("youdubot: client closed")
+	// ErrNotReplyable is returned by [Client.Reply] for a message without a
+	// callback reference.
+	ErrNotReplyable = errors.New("youdubot: message has no reply context")
+	// ErrDeliveryUnknown means the client did not receive an acknowledgment
+	// after attempting a send or reply. The message may have been delivered.
+	ErrDeliveryUnknown = errors.New("youdubot: delivery outcome unknown")
+)
+
+// Error codes returned by the Youdu server.
+const (
+	// CodeAuthFailed means Youdu rejected the credentials. [Client.Run]
+	// returns a [*ProtocolError] with this code when authentication fails.
+	CodeAuthFailed = wire.CodeAuthFailed
+	// CodeTokenInvalid means Youdu rejected the session token. The client
+	// automatically re-authenticates.
+	CodeTokenInvalid = wire.CodeTokenInvalid
+)
+
+// ProtocolError reports a request rejected by the Youdu server.
+type ProtocolError struct {
+	// Command is the operation rejected by Youdu.
+	Command string
+	// Code is the nonzero server error code.
+	Code int
+	// Message is the error detail supplied by Youdu.
+	Message string
+}
+
+// Error returns the operation, server error code, and server message.
+func (e *ProtocolError) Error() string {
+	return fmt.Sprintf("youdubot: %s rejected (%d): %s", e.Command, e.Code, e.Message)
+}
+
+func ackError(command string, f wire.Frame) error {
+	if f.Code == nil {
+		return fmt.Errorf("youdubot: %s ACK has no errCode", command)
+	}
+	if *f.Code != wire.CodeOK {
+		return &ProtocolError{Command: command, Code: *f.Code, Message: f.Msg}
+	}
+	return nil
+}
+
+func deliveryUnknown(command string, cause error) error {
+	return fmt.Errorf("%w: %s: %w", ErrDeliveryUnknown, command, cause)
+}

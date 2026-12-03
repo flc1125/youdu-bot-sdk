@@ -1,0 +1,243 @@
+// Package wire defines the message formats of the Youdu digital employee WebSocket and media APIs.
+package wire
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+const (
+	// CmdSubscribe starts a session using bot credentials.
+	CmdSubscribe = "subscribe"
+	// CmdReconnect resumes a session using an existing token.
+	CmdReconnect = "reconnect"
+	// CmdMessage delivers an incoming message callback.
+	CmdMessage = "msg_callback"
+	// CmdEvent delivers an incoming session event callback.
+	CmdEvent = "event_callback"
+	// CmdRespond replies to a message callback.
+	CmdRespond = "respond_msg"
+	// CmdSend sends a new message to a chat.
+	CmdSend = "send_msg"
+)
+
+const (
+	// CodeOK indicates a successful acknowledgment.
+	CodeOK = 0
+	// CodeAuthFailed indicates rejected bot credentials.
+	CodeAuthFailed = 1101
+	// CodeTokenInvalid indicates a rejected session token.
+	CodeTokenInvalid = 1102
+)
+
+// Headers are shared by all frames.
+type Headers struct {
+	ReqID string `json:"reqId"`
+	Token string `json:"token,omitempty"`
+}
+
+// Request is a frame sent by the client.
+type Request struct {
+	Cmd     string  `json:"cmd"`
+	Headers Headers `json:"headers"`
+	Body    any     `json:"body"`
+}
+
+// Frame is a frame sent by the server: either a callback or the ACK of a request.
+type Frame struct {
+	Cmd     string          `json:"cmd"`
+	Headers Headers         `json:"headers"`
+	Body    json.RawMessage `json:"body"`
+	Code    *int            `json:"errCode"`
+	Msg     string          `json:"errMsg"`
+}
+
+// Device holds the host attributes reported during authentication.
+type Device struct {
+	DisplayName     string `json:"displayName,omitempty"`
+	Platform        string `json:"platform,omitempty"`
+	DeviceFamily    string `json:"deviceFamily,omitempty"`
+	ModelIdentifier string `json:"modelIdentifier,omitempty"`
+	Version         string `json:"version,omitempty"`
+}
+
+// Subscribe is the body of the first authentication.
+type Subscribe struct {
+	BotID  string `json:"botId"`
+	Secret string `json:"secret"`
+	Device
+}
+
+// Reconnect is the body that resumes a session with a token.
+type Reconnect struct {
+	Token string `json:"token"`
+	Device
+}
+
+// Auth is the body of an authentication ACK.
+type Auth struct {
+	Token string `json:"token"`
+	GID   ID     `json:"gid"`
+}
+
+// Message is the body of a [CmdMessage] callback.
+type Message struct {
+	MsgID      ID     `json:"msgId"`
+	ChatID     ID     `json:"chatId"`
+	ChatType   string `json:"chatType"`
+	MsgType    string `json:"msgType"`
+	CreateTime Int    `json:"createTime"`
+	From       struct {
+		UserID  ID     `json:"userId"`
+		Account string `json:"account"`
+		Name    string `json:"name"`
+	} `json:"from"`
+	Text  *Text   `json:"text"`
+	Image *Media  `json:"image"`
+	File  *Media  `json:"file"`
+	Audio *Media  `json:"audio"`
+	Video *Media  `json:"video"`
+	Media []Media `json:"media"`
+	Raw   struct {
+		Decoded struct {
+			AtUser []json.RawMessage `json:"atUser"`
+		} `json:"decoded"`
+	} `json:"raw"`
+}
+
+// Mentions reports whether the native @ list contains id. Entries that fail to decode do not match.
+func (m *Message) Mentions(id ID) bool {
+	if id == "" {
+		return false
+	}
+	for _, raw := range m.Raw.Decoded.AtUser {
+		var user ID
+		if json.Unmarshal(raw, &user) == nil && user == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Event is the body of a [CmdEvent] callback. It accepts camel-case and
+// snake-case field names.
+type Event struct {
+	EventType      string     `json:"eventType"`
+	EventTypeSnake string     `json:"event_type"`
+	SessionID      ID         `json:"sessionId"`
+	SessionIDSnake ID         `json:"session_id"`
+	Data           *EventData `json:"data"`
+}
+
+// EventData is the session snapshot carried by a session event.
+type EventData struct {
+	Type            string        `json:"type"`
+	Title           string        `json:"title"`
+	OldSession      *EventSession `json:"oldSession"`
+	OldSessionSnake *EventSession `json:"old_session"`
+}
+
+// EventSession is the session snapshot from before a change.
+type EventSession struct {
+	Title string `json:"title"`
+}
+
+// Text is a text node.
+type Text struct {
+	Content string `json:"content"`
+}
+
+// Media is a media node, shared by inbound callbacks, outbound messages and upload results.
+type Media struct {
+	Kind        string `json:"kind,omitempty"`
+	MediaID     ID     `json:"mediaId"`
+	Name        string `json:"name,omitempty"`
+	Size        Int    `json:"size,omitempty"`
+	Width       Int    `json:"width,omitempty"`
+	Height      Int    `json:"height,omitempty"`
+	Duration    Int    `json:"duration,omitempty"`
+	ContentType string `json:"contentType,omitempty"`
+}
+
+// Outbound is the body of [CmdSend] and [CmdRespond] requests. Replies omit
+// the chat fields.
+type Outbound struct {
+	ChatID   string `json:"chatId,omitempty"`
+	ChatType string `json:"chatType,omitempty"`
+	MsgType  string `json:"msgType"`
+	Text     *Text  `json:"text,omitempty"`
+	Image    *Media `json:"image,omitempty"`
+	File     *Media `json:"file,omitempty"`
+	Audio    *Media `json:"audio,omitempty"`
+	Video    *Media `json:"video,omitempty"`
+}
+
+// Upload is the response of the upload API. Older servers nest the fields under data.
+type Upload struct {
+	Media
+	Data *Media `json:"data"`
+	Code *int   `json:"errCode"`
+	Msg  string `json:"errMsg"`
+}
+
+// ID accepts a string or integer identifier. Integers keep their original literal so no precision is lost through float64.
+type ID string
+
+// UnmarshalJSON implements [json.Unmarshaler].
+func (id *ID) UnmarshalJSON(data []byte) error {
+	switch {
+	case bytes.Equal(data, []byte("null")):
+		*id = ""
+		return nil
+	case len(data) > 0 && data[0] == '"':
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*id = ID(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err != nil {
+		return fmt.Errorf("wire: ID must be a string or number, got %s", data)
+	}
+	*id = ID(n)
+	return nil
+}
+
+// Int accepts a number or a numeric string. An empty string and null decode as 0.
+type Int int64
+
+// UnmarshalJSON implements [json.Unmarshaler].
+func (n *Int) UnmarshalJSON(data []byte) error {
+	var id ID
+	if err := id.UnmarshalJSON(data); err != nil {
+		return err
+	}
+	if id == "" {
+		*n = 0
+		return nil
+	}
+	if v, err := strconv.ParseInt(string(id), 10, 64); err == nil {
+		*n = Int(v)
+		return nil
+	}
+	v, err := strconv.ParseFloat(string(id), 64)
+	if err != nil {
+		return fmt.Errorf("wire: invalid number %s", data)
+	}
+	*n = Int(v)
+	return nil
+}
+
+// NewRequestID returns a request ID in the official plugin's format: <prefix>_<unix millis>_<random hex>.
+func NewRequestID(prefix string) string {
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:]) // crypto/rand.Read never returns an error.
+	return fmt.Sprintf("%s_%d_%s", prefix, time.Now().UnixMilli(), hex.EncodeToString(suffix[:]))
+}

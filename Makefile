@@ -1,5 +1,5 @@
 GO ?= go
-GOLANGCI_LINT ?= $(GO) tool -modfile=tools/go.mod golangci-lint
+GOLANGCI_LINT ?= $(GO) tool -modfile=internal/tools/go.mod golangci-lint
 
 .PHONY: lint lint-fix check-mod go-mod-tidy test test-coverage check-clean-work
 
@@ -14,7 +14,7 @@ check-mod:
 
 go-mod-tidy:
 	$(GO) mod tidy
-	$(GO) -C tools mod tidy
+	$(GO) -C internal/tools mod tidy
 
 test test-coverage:
 	$(GO) test -race $(TEST_FLAGS) ./...

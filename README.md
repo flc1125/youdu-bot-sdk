@@ -1,8 +1,17 @@
+<div align="center">
+
+<img src="internal/arts/logo.png" width="180" alt="Youdu Bot SDK logo">
+
 # Youdu Bot SDK for Go
 
+[![Go 1.26.0 or later](https://img.shields.io/badge/Go-%3E%3D1.26.0-blue)](#installation)
 [![Go Reference](https://pkg.go.dev/badge/github.com/flc1125/youdu-bot-sdk.svg)](https://pkg.go.dev/github.com/flc1125/youdu-bot-sdk)
+[![Release](https://img.shields.io/github/v/release/flc1125/youdu-bot-sdk)](https://github.com/flc1125/youdu-bot-sdk/releases/latest)
 [![CI](https://github.com/flc1125/youdu-bot-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/flc1125/youdu-bot-sdk/actions/workflows/ci.yml)
+[![Codecov](https://codecov.io/gh/flc1125/youdu-bot-sdk/branch/main/graph/badge.svg)](https://app.codecov.io/gh/flc1125/youdu-bot-sdk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+</div>
 
 A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 
@@ -13,7 +22,9 @@ A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 - Authentication, heartbeats, reconnects and delivery ACKs are handled for you
 - Embedded Youdu private CAs, so private deployments reached by IP work out of the box
 
-## Installation
+<a name="installation"></a>
+
+## 📦 Installation
 
 ```sh
 go get github.com/flc1125/youdu-bot-sdk
@@ -21,7 +32,9 @@ go get github.com/flc1125/youdu-bot-sdk
 
 Requires Go 1.26 or later. The package name is `youdubot`.
 
-## Quick start
+<a name="quick-start"></a>
+
+## 🚀 Quick start
 
 ```go
 package main
@@ -71,7 +84,9 @@ read -rs YOUDU_BOT_SECRET && export YOUDU_BOT_SECRET
 go run ./examples/echo
 ```
 
-## Usage
+<a name="usage"></a>
+
+## 📖 Usage
 
 ### Handling messages
 
@@ -153,7 +168,9 @@ if err := client.WaitReady(ctx); err != nil {
 }
 ```
 
-## Configuration
+<a name="configuration"></a>
+
+## ⚙️ Configuration
 
 `New` takes the server address, Bot ID and Secret. The address may be a bare host name or IP; `https://` and port `7443` are assumed. Everything else is set with options:
 
@@ -177,7 +194,9 @@ client, err := youdubot.New("10.0.0.8", botID, secret,
 
 Durations and limits must be positive; `New` returns an error otherwise.
 
-## Delivery semantics and errors
+<a name="delivery-semantics-and-errors"></a>
+
+## 📬 Delivery semantics and errors
 
 `Send` and `Reply` return `nil` only after the server acknowledges the message.
 
@@ -196,7 +215,9 @@ Durations and limits must be positive; `New` returns an error otherwise.
 
 Use `errors.Is` to check the `Err…` sentinels and `errors.AsType[*youdubot.ProtocolError](err)` to inspect server errors.
 
-## TLS
+<a name="tls"></a>
+
+## 🔒 TLS
 
 When the TLS configuration does not set `RootCAs`, the SDK trusts the system CAs and the embedded Youdu private CAs.
 
@@ -210,7 +231,9 @@ client, err := youdubot.New(baseURL, botID, secret,
 )
 ```
 
-## Contributing
+<a name="contributing"></a>
+
+## 🤝 Contributing
 
 ```sh
 make lint
@@ -226,6 +249,13 @@ Tests run against a local fake Youdu server and need no real environment. To ver
 go test -tags=integration -run '^TestLiveAuthentication$' -count=1 -v .
 ```
 
-## License
+<a name="license"></a>
 
-This project is licensed under the [MIT License](LICENSE). The protocol implementation is based on the official Youdu npm package [`@youdu/openclaw-youdu`](https://www.npmjs.com/package/@youdu/openclaw-youdu), which is also the source of the embedded Youdu CA certificates; see [LICENSES/openclaw-youdu.txt](LICENSES/openclaw-youdu.txt) for its license notice.
+## ⚖️ License
+
+This project is licensed under the [MIT License](LICENSE).
+
+| Component | Copyright |
+| --- | --- |
+| Youdu Bot SDK for Go | © 2026 flc1125 |
+| Protocol reference and embedded Youdu CA certificates from [`@youdu/openclaw-youdu`](https://www.npmjs.com/package/@youdu/openclaw-youdu) | © 2026 Xinda Jiuzhou Youdu |

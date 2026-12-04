@@ -11,7 +11,7 @@ import (
 
 // CAs that issue certificates for private Youdu deployments: Youdu CA V2, and Root CA RSA V3 with its intermediate CA.
 //
-//go:embed certs/youdu-ca.pem
+//go:embed internal/certs/youdu-ca.pem
 var youduCAPEM []byte
 
 var youduRoots = sync.OnceValue(func() *x509.CertPool {

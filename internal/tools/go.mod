@@ -1,4 +1,4 @@
-module github.com/flc1125/youdu-bot-sdk/tools
+module github.com/flc1125/youdu-bot-sdk/internal/tools
 
 go 1.26.0
 

@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/flc1125/youdu-bot-sdk"
+	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
 func TestReplyAndSend(t *testing.T) {
@@ -353,7 +353,7 @@ func TestUploadSendAndDownload(t *testing.T) {
 			if !assert.NoError(t, err) {
 				return
 			}
-			defer file.Close()
+			defer func() { assert.NoError(t, file.Close()) }()
 			data, _ := io.ReadAll(file)
 			assert.Equal(t, content, data)
 			assert.Equal(t, "chart.png", header.Filename)

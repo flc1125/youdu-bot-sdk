@@ -2,19 +2,46 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - name: Lint
+        run: make lint
+      - name: check-clean-work
+        run: make check-clean-work
+
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       matrix:
-        go: ['1.26.0', '1.27.x']
-    env:
-      GOTOOLCHAIN: local
+        include:
+          - go: '1.26.0'
+            target: test
+          - go: '1.27.x'
+            target: test-coverage
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,12 +50,16 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
       - name: Check module files
-        run: go mod tidy -diff
-      - name: Check formatting
-        run: test -z "$(gofmt -l .)"
-      - name: Vet SDK, example, and integration test
-        run: go vet -tags=integration ./...
-      - name: Staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags=integration ./...
+        run: make check-mod
       - name: Run tests with race detection
-        run: go test -race ./...
+        run: make ${{ matrix.target }}
+      - name: Upload coverage to Codecov
+        if: >-
+          matrix.target == 'test-coverage' &&
+          github.actor != 'dependabot[bot]' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          files: ./coverage.out
+          disable_search: true

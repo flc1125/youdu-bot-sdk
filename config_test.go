@@ -20,7 +20,7 @@ func TestParseBaseURL(t *testing.T) {
 		"10.0.0.8:9000":                "10.0.0.8:9000",
 		"::1":                          "[::1]:7443",
 		"[::1]:9000":                   "[::1]:9000",
-		" https://[fe80::1]:7443  ":    "[fe80::1]:7443",
+		" https://[fe80::1]:7443  ":    "[fe80::1]:7443", //nolint:gocritic // Verify that the parser trims surrounding whitespace.
 		"https://youdu.example.com:/":  "youdu.example.com:7443",
 		"https://youdu.example.com//":  "youdu.example.com:7443",
 		"youdu.example.com:7443/":      "youdu.example.com:7443",

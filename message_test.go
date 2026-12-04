@@ -88,7 +88,8 @@ func TestParseEvent(t *testing.T) {
 	t.Parallel()
 
 	e, err := parseEvent(wire.Frame{Body: json.RawMessage(
-		`{"eventType":"sessionUpdated","sessionId":"{g}","data":{"type":"group","title":"","oldSession":{"title":"Old Name"}}}`)})
+		`{"eventType":"sessionUpdated","sessionId":"{g}","data":{"type":"group","title":"","oldSession":{"title":"Old Name"}}}`,
+	)})
 	require.NoError(t, err)
 	assert.Equal(t, &Event{Type: EventSessionUpdate, Chat: GroupChat("{g}"), Title: "Old Name", Raw: e.Raw}, e)
 

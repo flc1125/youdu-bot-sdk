@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/flc1125/youdu-bot-sdk"
+	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
 // clientFrame is a client frame received by the fake server.

@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/flc1125/youdu-bot-sdk"
+	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
 func TestLiveAuthentication(t *testing.T) {

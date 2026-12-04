@@ -123,7 +123,7 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 	if err != nil {
 		return Media{}, fmt.Errorf("youdubot: upload: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return Media{}, statusError("upload", resp)
 	}
@@ -174,7 +174,7 @@ func (c *Client) Download(ctx context.Context, m Media) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("youdubot: download: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return nil, statusError("download", resp)
 	}
 	return resp.Body, nil

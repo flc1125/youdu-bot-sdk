@@ -30,9 +30,16 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       matrix:
-        go: ['1.26.0', '1.27.x']
+        include:
+          - go: '1.26.0'
+            target: test
+          - go: '1.27.x'
+            target: test-coverage
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,4 +50,14 @@ jobs:
       - name: Check module files
         run: make check-mod
       - name: Run tests with race detection
-        run: make test
+        run: make ${{ matrix.target }}
+      - name: Upload coverage to Codecov
+        if: >-
+          matrix.target == 'test-coverage' &&
+          github.actor != 'dependabot[bot]' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          files: ./coverage.out
+          disable_search: true

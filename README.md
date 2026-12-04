@@ -217,6 +217,9 @@ make lint
 make test
 ```
 
+Run `make test-coverage` to write a local coverage report to `coverage.out`.
+GitHub Actions uploads the Go 1.27 report to Codecov.
+
 Tests run against a local fake Youdu server and need no real environment. To verify authentication against a real server, set the three environment variables above and run:
 
 ```sh

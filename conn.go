@@ -63,7 +63,7 @@ func (cn *conn) roundTrip(ctx context.Context, cmd, reqID string, body wire.Outb
 
 func (c *Client) connect(ctx context.Context, prev identity) (*conn, []wire.Frame, error) {
 	dialCtx, cancelDial := context.WithTimeout(ctx, connectTimeout)
-	ws, _, err := websocket.Dial(dialCtx, c.cfg.ep.socket, &websocket.DialOptions{HTTPClient: c.http})
+	ws, _, err := websocket.Dial(dialCtx, c.cfg.ep.socket, &websocket.DialOptions{HTTPClient: c.http}) //nolint:bodyclose // Dial manages the handshake response body.
 	cancelDial()
 	if err != nil {
 		return nil, nil, fmt.Errorf("youdubot: connect: %w", err)

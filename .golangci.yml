@@ -1,0 +1,78 @@
+version: "2"
+
+run:
+  build-tags:
+    - integration
+  modules-download-mode: readonly
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - copyloopvar
+    - dogsled
+    - durationcheck
+    - errcheck
+    - gocritic
+    - gocyclo
+    - gomoddirectives
+    - govet
+    - ineffassign
+    - misspell
+    - modernize
+    - nolintlint
+    - prealloc
+    - revive
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+    - wastedassign
+    - whitespace
+  settings:
+    gomoddirectives:
+      toolchain-forbidden: true
+      go-version-pattern: '^1\.26\.0$'
+    nolintlint:
+      require-specific: true
+    revive:
+      rules:
+        - name: context-as-argument
+          arguments:
+            - allowTypesBefore: '*testing.T,*testing.B,*testing.F'
+        - name: duplicated-imports
+        - name: early-return
+        - name: error-naming
+        - name: errorf
+        - name: package-comments
+        - name: time-equal
+        - name: unnecessary-stmt
+        - name: use-any
+        - name: useless-break
+        - name: var-declaration
+        - name: var-naming
+          arguments:
+            - []
+            - []
+            - [skipPackageNameChecks: true]
+        - name: waitgroup-by-value
+    staticcheck:
+      checks:
+        - all
+        - '-QF1012'
+        - '-ST1000'
+        - '-ST1020'
+        - '-ST1021'
+        - '-ST1022'
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+        clothe-returns: true
+        balance-calls: true
+      module-path: github.com/flc1125/youdu-bot-sdk

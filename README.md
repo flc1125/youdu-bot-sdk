@@ -213,7 +213,8 @@ client, err := youdubot.New(baseURL, botID, secret,
 ## Contributing
 
 ```sh
-go test -race ./...
+make lint
+make test
 ```
 
 Tests run against a local fake Youdu server and need no real environment. To verify authentication against a real server, set the three environment variables above and run:

@@ -11,15 +11,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/flc1125/youdu-bot-sdk"
+	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(ctx, logger); err != nil && !errors.Is(err, context.Canceled) {
+	err := run(ctx, logger)
+	stop()
+	if err != nil && !errors.Is(err, context.Canceled) {
 		logger.Error("bot stopped", "error", err)
 		os.Exit(1)
 	}
@@ -52,7 +53,7 @@ func serve(ctx context.Context, client *youdubot.Client, startupTimeout time.Dur
 	if err != nil {
 		lastErr := client.Status().LastError
 		cancel()
-		<-done
+		<-done //nolint:errcheck // Preserve the startup error after stopping the client.
 		if errors.Is(err, context.DeadlineExceeded) && lastErr != nil {
 			return fmt.Errorf("timed out waiting for Youdu authentication; last connection error: %w (%w)", lastErr, err)
 		}

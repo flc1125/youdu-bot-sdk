@@ -228,4 +228,9 @@ go test -tags=integration -run '^TestLiveAuthentication$' -count=1 -v .
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE), which includes the upstream copyright notice. The protocol implementation is based on the official Youdu npm package [`@youdu/openclaw-youdu`](https://www.npmjs.com/package/@youdu/openclaw-youdu), which also supplies the embedded Youdu CA certificates.
+This project is licensed under the [MIT License](LICENSE).
+
+| Component | Copyright |
+| --- | --- |
+| Youdu Bot SDK for Go | © 2026 flc1125 |
+| Protocol reference and embedded Youdu CA certificates from [`@youdu/openclaw-youdu`](https://www.npmjs.com/package/@youdu/openclaw-youdu) | © 2026 Xinda Jiuzhou Youdu |

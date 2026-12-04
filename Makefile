@@ -1,24 +1,25 @@
 GO ?= go
 GOLANGCI_LINT ?= $(GO) tool -modfile=tools/go.mod golangci-lint
 
-.PHONY: lint lint-fix check-mod test test-coverage check-clean-work
+.PHONY: lint lint-fix check-mod go-mod-tidy test test-coverage check-clean-work
 
-lint:
-	$(GO) -C tools mod tidy -diff
+lint lint-fix: go-mod-tidy
 	$(GOLANGCI_LINT) config verify
-	$(GOLANGCI_LINT) run $(ARGS)
+	$(GOLANGCI_LINT) run $(LINT_FLAGS) $(ARGS)
 
-lint-fix:
-	$(GOLANGCI_LINT) run --fix $(ARGS)
+lint-fix: LINT_FLAGS := --fix
 
 check-mod:
 	$(GO) mod tidy -diff
 
-test:
-	$(GO) test -race ./...
+go-mod-tidy:
+	$(GO) mod tidy
+	$(GO) -C tools mod tidy
 
-test-coverage:
-	$(GO) test -race -covermode=atomic -coverprofile=coverage.out ./...
+test test-coverage:
+	$(GO) test -race $(TEST_FLAGS) ./...
+
+test-coverage: TEST_FLAGS := -covermode=atomic -coverprofile=coverage.out
 
 check-clean-work:
 	@status="$$(git status --porcelain --untracked-files=normal)" || exit $$?; \

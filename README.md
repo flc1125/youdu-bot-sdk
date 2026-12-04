@@ -22,7 +22,9 @@ A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 - Authentication, heartbeats, reconnects and delivery ACKs are handled for you
 - Embedded Youdu private CAs, so private deployments reached by IP work out of the box
 
-## Installation
+<a name="installation"></a>
+
+## 📦 Installation
 
 ```sh
 go get github.com/flc1125/youdu-bot-sdk
@@ -30,7 +32,9 @@ go get github.com/flc1125/youdu-bot-sdk
 
 Requires Go 1.26 or later. The package name is `youdubot`.
 
-## Quick start
+<a name="quick-start"></a>
+
+## 🚀 Quick start
 
 ```go
 package main
@@ -80,7 +84,9 @@ read -rs YOUDU_BOT_SECRET && export YOUDU_BOT_SECRET
 go run ./examples/echo
 ```
 
-## Usage
+<a name="usage"></a>
+
+## 📖 Usage
 
 ### Handling messages
 
@@ -162,7 +168,9 @@ if err := client.WaitReady(ctx); err != nil {
 }
 ```
 
-## Configuration
+<a name="configuration"></a>
+
+## ⚙️ Configuration
 
 `New` takes the server address, Bot ID and Secret. The address may be a bare host name or IP; `https://` and port `7443` are assumed. Everything else is set with options:
 
@@ -186,7 +194,9 @@ client, err := youdubot.New("10.0.0.8", botID, secret,
 
 Durations and limits must be positive; `New` returns an error otherwise.
 
-## Delivery semantics and errors
+<a name="delivery-semantics-and-errors"></a>
+
+## 📬 Delivery semantics and errors
 
 `Send` and `Reply` return `nil` only after the server acknowledges the message.
 
@@ -205,7 +215,9 @@ Durations and limits must be positive; `New` returns an error otherwise.
 
 Use `errors.Is` to check the `Err…` sentinels and `errors.AsType[*youdubot.ProtocolError](err)` to inspect server errors.
 
-## TLS
+<a name="tls"></a>
+
+## 🔒 TLS
 
 When the TLS configuration does not set `RootCAs`, the SDK trusts the system CAs and the embedded Youdu private CAs.
 
@@ -219,7 +231,9 @@ client, err := youdubot.New(baseURL, botID, secret,
 )
 ```
 
-## Contributing
+<a name="contributing"></a>
+
+## 🤝 Contributing
 
 ```sh
 make lint
@@ -235,7 +249,9 @@ Tests run against a local fake Youdu server and need no real environment. To ver
 go test -tags=integration -run '^TestLiveAuthentication$' -count=1 -v .
 ```
 
-## License
+<a name="license"></a>
+
+## ⚖️ License
 
 This project is licensed under the [MIT License](LICENSE).
 

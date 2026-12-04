@@ -6,7 +6,7 @@ This Go SDK connects applications to Youdu digital employees. Use Go 1.26.0 or l
 
 - The root `youdubot` package contains the public client, callback handlers, and media API.
 - `internal/wire/` contains protocol frames and JSON types. Tests live alongside the code they cover.
-- `examples/echo/` contains a runnable bot. `certs/` contains the embedded Youdu CA bundle.
+- `examples/echo/` contains a runnable bot. `internal/certs/` contains the embedded Youdu CA bundle.
 - `internal/tools/` is a separate Go module that pins GolangCI-Lint through the Go `tool` directive.
 
 ## Build and Development Commands

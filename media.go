@@ -91,9 +91,10 @@ func (m Media) wire() wire.Media {
 // Upload uploads r as a file with the given kind and name. Pass the returned
 // [Media] to [Client.Send] or [Client.Reply] to send the file.
 //
-// Upload streams r if its length can be determined through Len or [io.Seeker].
-// Otherwise it reads r into memory to determine the length. It waits for an
-// authenticated connection until ctx is done or [Client.Run] stops.
+// Upload waits for an authenticated connection before reading r. It streams r
+// if its length can be determined through Len or [io.Seeker]. Otherwise it
+// reads r into memory to determine the length, checking ctx between reads.
+// A blocked read must return before buffering can observe cancellation.
 func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.Reader) (Media, error) {
 	if !kind.valid() {
 		return Media{}, fmt.Errorf("youdubot: unknown media kind %q", kind)
@@ -101,11 +102,15 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 	if name == "" {
 		return Media{}, errors.New("youdubot: media name is required")
 	}
+	if err := c.WaitReady(ctx); err != nil {
+		return Media{}, err
+	}
 	contentType := cmp.Or(mime.TypeByExtension(filepath.Ext(name)), "application/octet-stream")
-	body, err := newMultipartFile(name, contentType, r)
+	body, err := newMultipartFile(ctx, name, contentType, r)
 	if err != nil {
 		return Media{}, err
 	}
+	// Buffering may outlast a connection. Use the current session token.
 	cn, err := c.acquire(ctx)
 	if err != nil {
 		return Media{}, err
@@ -194,10 +199,13 @@ type multipartFile struct {
 	contentType string
 }
 
-func newMultipartFile(name, contentType string, r io.Reader) (*multipartFile, error) {
+func newMultipartFile(ctx context.Context, name, contentType string, r io.Reader) (*multipartFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	size, ok := readerSize(r)
 	if !ok {
-		data, err := io.ReadAll(r)
+		data, err := io.ReadAll(contextReader{ctx: ctx, reader: r})
 		if err != nil {
 			return nil, fmt.Errorf("youdubot: read media: %w", err)
 		}
@@ -223,6 +231,18 @@ func newMultipartFile(name, contentType string, r io.Reader) (*multipartFile, er
 		fileSize:    size,
 		contentType: w.FormDataContentType(),
 	}, nil
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }
 
 func readerSize(r io.Reader) (int64, bool) {

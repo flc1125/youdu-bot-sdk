@@ -35,7 +35,8 @@ func (f optionFunc) apply(c *config) { f(c) }
 // If cfg or its [tls.Config.RootCAs] field is nil, the client uses the system
 // trust store and the embedded Youdu CAs. With the client's default
 // verification, an IP connection whose certificate lacks a matching IP
-// subject alternative name requires a chain to an embedded Youdu CA.
+// subject alternative name requires a chain to an embedded Youdu CA. An explicit
+// [tls.Config.ServerName] supplies the name for standard verification.
 func WithTLSConfig(cfg *tls.Config) Option {
 	return optionFunc(func(c *config) { c.tls = cfg })
 }

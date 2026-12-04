@@ -32,8 +32,9 @@ func (c *Client) Send(ctx context.Context, to Chat, content Content) error {
 // [Client.Send] does.
 //
 // Reply can use the current connection to reply to a message received before
-// a reconnect. Concurrent replies to the same message are serialized. Reply
-// returns [ErrNotReplyable] if m has no callback reference.
+// a reconnect. Concurrent replies to the same message are serialized. If a
+// previous reply still has an outstanding acknowledgment, Reply reconnects
+// before sending. Reply returns [ErrNotReplyable] if m has no callback reference.
 func (c *Client) Reply(ctx context.Context, m *Message, content Content) error {
 	if m == nil || m.reqID == "" {
 		return ErrNotReplyable
@@ -48,11 +49,19 @@ func (c *Client) Reply(ctx context.Context, m *Message, content Content) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	cn, err := c.acquire(ctx)
-	if err != nil {
-		return err
+	for {
+		cn, err := c.acquire(ctx)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !cn.acks.awaitingLateAck(m.reqID) {
+			return cn.roundTrip(ctx, wire.CmdRespond, m.reqID, body, c.cfg.ackTimeout)
+		}
+		cn.close(errors.New("youdubot: previous reply ACK is still pending"))
 	}
-	return cn.roundTrip(ctx, wire.CmdRespond, m.reqID, body, c.cfg.ackTimeout)
 }
 
 func outbound(content Content) (wire.Outbound, error) {

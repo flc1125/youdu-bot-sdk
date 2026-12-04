@@ -4,8 +4,11 @@
 
 # Youdu Bot SDK for Go
 
+[![Go 1.26.0 or later](https://img.shields.io/badge/Go-%3E%3D1.26.0-blue)](#installation)
 [![Go Reference](https://pkg.go.dev/badge/github.com/flc1125/youdu-bot-sdk.svg)](https://pkg.go.dev/github.com/flc1125/youdu-bot-sdk)
+[![Release](https://img.shields.io/github/v/release/flc1125/youdu-bot-sdk)](https://github.com/flc1125/youdu-bot-sdk/releases/latest)
 [![CI](https://github.com/flc1125/youdu-bot-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/flc1125/youdu-bot-sdk/actions/workflows/ci.yml)
+[![Codecov](https://codecov.io/gh/flc1125/youdu-bot-sdk/branch/main/graph/badge.svg)](https://app.codecov.io/gh/flc1125/youdu-bot-sdk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 </div>

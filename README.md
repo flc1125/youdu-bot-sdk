@@ -1,8 +1,14 @@
+<div align="center">
+
+<img src="internal/arts/logo.png" width="180" alt="Youdu Bot SDK logo">
+
 # Youdu Bot SDK for Go
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/flc1125/youdu-bot-sdk.svg)](https://pkg.go.dev/github.com/flc1125/youdu-bot-sdk)
 [![CI](https://github.com/flc1125/youdu-bot-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/flc1125/youdu-bot-sdk/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+</div>
 
 A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 

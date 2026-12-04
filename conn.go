@@ -54,7 +54,7 @@ func (cn *conn) roundTrip(ctx context.Context, cmd, reqID string, body wire.Outb
 	case <-cn.ctx.Done():
 		cause = fmt.Errorf("connection closed: %w", context.Cause(cn.ctx))
 	}
-	// Replies reuse the callback's reqId, so a late ACK must be claimed by this request, not by the next reply to the same message.
+	// Replies reuse the callback's reqId. Keep track of the pending ACK before allowing reuse.
 	if f, ok := cn.acks.abandon(w, cmd == wire.CmdRespond); ok {
 		return ackError(cmd, f)
 	}

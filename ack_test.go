@@ -20,9 +20,11 @@ func TestAckRouterTombstoneAbsorbsLateAck(t *testing.T) {
 	first := r.expect("req")
 	_, ok := r.abandon(first, true)
 	require.False(t, ok)
+	assert.True(t, r.awaitingLateAck("req"))
 
 	second := r.expect("req")
 	r.deliver(ack("req", 500)) // the late ACK of the first request
+	assert.False(t, r.awaitingLateAck("req"))
 	select {
 	case f := <-second.ack:
 		t.Fatalf("late ACK reached the next request: %+v", f)

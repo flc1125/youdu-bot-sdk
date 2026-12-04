@@ -175,9 +175,13 @@ func TestTimedOutReplyKeepsConnection(t *testing.T) {
 			return
 		}
 		first, ok1 := s.read()
-		second, ok2 := s.read()
-		// The first ACK arrives late; it must be claimed by the timed-out first reply, not by the second.
-		if ok1 && ok2 && s.ack(first, 500, nil) && s.ack(second, 0, nil) {
+		other, ok2 := s.read()
+		if !ok1 || !ok2 || !s.ack(first, 500, nil) || !s.ack(other, 0, nil) {
+			return
+		}
+		assert.Equal(t, "send_msg", other.Cmd)
+		// The late ACK was processed before the new reply reused its reqId.
+		if second, ok := s.read(); ok && s.ack(second, 0, nil) {
 			s.drain()
 		}
 	}, nil)
@@ -188,8 +192,48 @@ func TestTimedOutReplyKeepsConnection(t *testing.T) {
 	err := h.client.Reply(h.ctx, m, youdubot.Text("Times out"))
 	assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, h.client.Send(h.ctx, m.Chat, youdubot.Text("Uses the current connection")))
 	require.NoError(t, h.client.Reply(h.ctx, m, youdubot.Text("Succeeds")))
 	assert.EqualValues(t, 1, connections.Load())
+}
+
+func TestReplyReconnectsBeforeReusingUnacknowledgedRequestID(t *testing.T) {
+	t.Parallel()
+
+	var connections atomic.Int32
+	server := newFakeServer(t, func(s fakeSocket) {
+		switch connections.Add(1) {
+		case 1:
+			if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("callback-1", textMessage) {
+				return
+			}
+			if reply, ok := s.read(); ok {
+				assert.Equal(t, "callback-1", reply.Headers.ReqID)
+				s.drain()
+			}
+		case 2:
+			auth, ok := s.accept(map[string]any{"token": "new-session"})
+			if !ok {
+				return
+			}
+			assert.Equal(t, "reconnect", auth.Cmd)
+			if reply, ok := s.read(); ok && s.ack(reply, 0, nil) {
+				assert.Equal(t, "callback-1", reply.Headers.ReqID)
+				assert.Equal(t, "new-session", reply.Headers.Token)
+				s.drain()
+			}
+		default:
+			t.Error("unexpected connection")
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec, youdubot.WithAckTimeout(300*time.Millisecond))
+
+	m := receive(t, h.ctx, rec.messages)
+	require.ErrorIs(t, h.client.Reply(h.ctx, m, youdubot.Text("ACK is lost")), youdubot.ErrDeliveryUnknown)
+	assert.EqualValues(t, 1, connections.Load())
+	require.NoError(t, h.client.Reply(h.ctx, m, youdubot.Text("Succeeds")))
+	assert.EqualValues(t, 2, connections.Load())
 }
 
 func TestTokenInvalidFallsBackToSubscribe(t *testing.T) {
@@ -386,6 +430,67 @@ func TestUploadSendAndDownload(t *testing.T) {
 
 	_, err = h.client.Download(h.ctx, youdubot.Media{Kind: youdubot.MediaImage, ID: "missing"})
 	assert.ErrorContains(t, err, "404")
+}
+
+type uploadReaderFunc func([]byte) (int, error)
+
+func (f uploadReaderFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestUploadChecksCancellationBeforeAndBetweenReads(t *testing.T) {
+	t.Parallel()
+
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok {
+			s.drain()
+		}
+	}, nil)
+	h := start(t, server, newRecorder())
+	require.NoError(t, h.client.WaitReady(h.ctx))
+
+	t.Run("before reading", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(h.ctx)
+		cancel()
+		reader := uploadReaderFunc(func([]byte) (int, error) {
+			t.Error("read from a canceled upload")
+			return 0, io.EOF
+		})
+		_, err := h.client.Upload(ctx, youdubot.MediaFile, "file.txt", reader)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("while buffering", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(h.ctx)
+		defer cancel()
+		var reads int
+		reader := uploadReaderFunc(func(p []byte) (int, error) {
+			reads++
+			if reads == 1 {
+				cancel()
+				return copy(p, "file content"), nil
+			}
+			return 0, io.EOF
+		})
+		_, err := h.client.Upload(ctx, youdubot.MediaFile, "file.txt", reader)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 1, reads)
+	})
+}
+
+func TestUploadWaitsForAuthenticationBeforeReading(t *testing.T) {
+	t.Parallel()
+
+	server := newFakeServer(t, func(s fakeSocket) {
+		if auth, ok := s.read(); ok {
+			s.ack(auth, youdubot.CodeAuthFailed, nil)
+		}
+	}, nil)
+	h := start(t, server, newRecorder())
+	reader := uploadReaderFunc(func([]byte) (int, error) {
+		t.Error("read from an upload before authentication")
+		return 0, io.EOF
+	})
+	_, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", reader)
+	require.ErrorIs(t, err, youdubot.ErrClosed)
 }
 
 func TestShortSessionsKeepBackingOff(t *testing.T) {

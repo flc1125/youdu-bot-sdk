@@ -64,6 +64,12 @@ func TestClientTLSConfig(t *testing.T) {
 	assert.False(t, dns.InsecureSkipVerify)
 	assert.Same(t, defaultRoots(), dns.RootCAs)
 
+	serverName := clientTLSConfig(&tls.Config{ServerName: "youdu.internal"}, "10.0.0.8")
+	assert.Equal(t, "youdu.internal", serverName.ServerName)
+	assert.False(t, serverName.InsecureSkipVerify)
+	assert.Nil(t, serverName.VerifyConnection)
+	assert.Same(t, defaultRoots(), serverName.RootCAs)
+
 	custom := &tls.Config{RootCAs: x509.NewCertPool()}
 	got := clientTLSConfig(custom, "10.0.0.8")
 	assert.NotSame(t, custom, got)

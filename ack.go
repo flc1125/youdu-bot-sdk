@@ -45,9 +45,15 @@ func (r *ackRouter) deliver(f wire.Frame) {
 	}
 }
 
+func (r *ackRouter) awaitingLateAck(reqID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	queue := r.waiting[reqID]
+	return len(queue) > 0 && queue[0].abandoned
+}
+
 // abandon is called when a waiter gives up. If the ACK has just arrived, abandon returns it.
-// With tombstone set, the waiter stays queued so that a late ACK is discarded instead of reaching a later
-// request with the same reqId.
+// A tombstone holds the reqId until the late ACK arrives or the connection closes.
 func (r *ackRouter) abandon(w *ackWaiter, tombstone bool) (wire.Frame, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

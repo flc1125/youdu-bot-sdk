@@ -40,7 +40,7 @@ func clientTLSConfig(base *tls.Config, host string) *tls.Config {
 		return cfg
 	}
 	cfg.RootCAs = defaultRoots()
-	if net.ParseIP(host) == nil || cfg.InsecureSkipVerify || cfg.VerifyConnection != nil {
+	if net.ParseIP(host) == nil || cfg.ServerName != "" || cfg.InsecureSkipVerify || cfg.VerifyConnection != nil {
 		return cfg
 	}
 	// Skip the built-in verification and verify in VerifyConnection instead; see verifyIPHost.

@@ -200,7 +200,7 @@ Durations and limits must be positive; `New` returns an error otherwise.
 
 `Send` and `Reply` return `nil` only after the server acknowledges the message.
 
-- **Multiple replies to one message** are sent one at a time in call order, and can be made from multiple goroutines.
+- **Multiple replies to one message** are sent one at a time in call order, and can be made from multiple goroutines. If a reply's ACK is still outstanding when the next reply starts, the SDK reconnects before sending it.
 - **Reconnects**: messages received before a reconnect can still be replied to afterwards.
 - **Backlog and drops**: when the backlog exceeds the queue size set by `WithQueueSize`, new messages are dropped and counted in `Status().Dropped`. Backlog never delays heartbeats or ACKs.
 - **Deduplication**: inbound delivery is best effort; deduplicate by `Message.ID` if needed.
@@ -221,7 +221,7 @@ Use `errors.Is` to check the `Err…` sentinels and `errors.AsType[*youdubot.Pro
 
 When the TLS configuration does not set `RootCAs`, the SDK trusts the system CAs and the embedded Youdu private CAs.
 
-Private Youdu deployments are often reached by IP with certificates that do not include that IP. In that case the SDK first verifies the certificate the standard way; if that fails, it accepts the certificate only if it was issued by a Youdu CA. Certificates from any other CA that do not include the IP are rejected.
+Private Youdu deployments are often reached by IP with certificates that do not include that IP. In that case the SDK first verifies the certificate the standard way; if that fails, it accepts the certificate only if it was issued by a Youdu CA. Certificates from any other CA that do not include the IP are rejected. Set `tls.Config.ServerName` to verify the certificate against a specific DNS name when dialing an IP address.
 
 To use your organization's own CA, set `RootCAs` with `WithTLSConfig`, and the SDK uses standard verification only:
 

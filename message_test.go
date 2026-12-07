@@ -78,6 +78,12 @@ func TestOutboundContent(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"msgType":"video","video":{"mediaId":"v-1","name":"a.mp4","size":9,"duration":3}}`, mustJSON(t, body))
 
+	for _, kind := range []MediaKind{MediaFile, MediaAudio} {
+		body, err := Media{Kind: kind, ID: "media-1"}.outbound()
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"msgType":"`+string(kind)+`","`+string(kind)+`":{"mediaId":"media-1"}}`, mustJSON(t, body))
+	}
+
 	for _, bad := range []Content{Text(" \n"), Media{Kind: MediaImage}, Media{Kind: "sticker", ID: "x"}} {
 		_, err := bad.outbound()
 		assert.Error(t, err)

@@ -3,9 +3,12 @@ package youdubot_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -106,22 +109,151 @@ func TestUploadDeterminesMultipartLength(t *testing.T) {
 	})
 	h := start(t, server, newRecorder())
 
-	t.Run("seekable reader at a nonzero offset", func(t *testing.T) {
-		const prefix = "skip this prefix: "
-		reader := strings.NewReader(prefix + content)
-		_, err := reader.Seek(int64(len(prefix)), io.SeekStart)
-		require.NoError(t, err)
-		// Expose Seek without Len, so Upload has to determine the remaining length.
-		media, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", struct{ io.ReadSeeker }{reader})
-		require.NoError(t, err)
-		assert.Equal(t, "file-1", media.ID)
-		assert.EqualValues(t, len(content), media.Size)
+	const prefix = "skip this prefix: "
+	reader := strings.NewReader(prefix + content)
+	// Expose Read and Seek without Len to exercise length detection by seeking.
+	for _, tt := range []struct {
+		name   string
+		reader io.Reader
+	}{
+		{"seekable at a nonzero offset", struct{ io.ReadSeeker }{reader}},
+		{"without a length", uploadReaderFunc(reader.Read)},
+		{"cannot report current offset", failingSeekReader{reader, io.SeekCurrent}},
+		{"cannot seek to the end", failingSeekReader{reader, io.SeekEnd}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := reader.Seek(int64(len(prefix)), io.SeekStart)
+			require.NoError(t, err)
+			media, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", tt.reader)
+			require.NoError(t, err)
+			assert.Equal(t, "file-1", media.ID)
+			assert.EqualValues(t, len(content), media.Size)
+		})
+	}
+}
+
+type failingSeekReader struct {
+	io.ReadSeeker
+	whence int
+}
+
+func (r failingSeekReader) Seek(offset int64, whence int) (int64, error) {
+	if whence == r.whence {
+		return 0, errors.New("test reader cannot seek from that origin")
+	}
+	return r.ReadSeeker.Seek(offset, whence)
+}
+
+func TestDownloadDoesNotFollowRedirect(t *testing.T) {
+	t.Parallel()
+
+	var redirected atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirected.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok {
+			s.drain()
+		}
+	}, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "session", r.Header.Get("X-Token"))
+		assert.Equal(t, "file", r.URL.Query().Get("kind"))
+		http.Redirect(w, r, target.URL, http.StatusFound)
 	})
-	t.Run("reader without a length", func(t *testing.T) {
-		reader := uploadReaderFunc(strings.NewReader(content).Read)
-		media, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", reader)
-		require.NoError(t, err)
-		assert.Equal(t, "file-1", media.ID)
-		assert.EqualValues(t, len(content), media.Size)
+	h := start(t, server, newRecorder())
+
+	body, err := h.client.Download(h.ctx, youdubot.Media{ID: "file-1"})
+	if body != nil {
+		assert.NoError(t, body.Close())
+	}
+	require.ErrorContains(t, err, "302 Found")
+	assert.False(t, redirected.Load(), "the redirect target must not receive the authenticated request")
+}
+
+func TestMediaCancellationDuringRequest(t *testing.T) {
+	t.Parallel()
+
+	for _, operation := range []string{"upload", "download"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			started := make(chan struct{}, 1)
+			release := make(chan struct{})
+			defer close(release)
+			server := newFakeServer(t, func(s fakeSocket) {
+				if _, ok := s.accept(map[string]any{"token": "session"}); ok {
+					s.drain()
+				}
+			}, func(_ http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/cgi/bot/file/"+operation, r.URL.Path)
+				_, err := io.Copy(io.Discard, r.Body)
+				if assert.NoError(t, err) {
+					started <- struct{}{}
+				}
+				<-release
+			})
+			h := start(t, server, newRecorder())
+			ctx, cancel := context.WithCancel(h.ctx)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				if operation == "upload" {
+					_, err := h.client.Upload(ctx, youdubot.MediaFile, "file.txt", strings.NewReader("content"))
+					result <- err
+					return
+				}
+				body, err := h.client.Download(ctx, youdubot.Media{Kind: youdubot.MediaFile, ID: "file-1"})
+				if body != nil {
+					_ = body.Close()
+				}
+				result <- err
+			}()
+			receive(t, h.ctx, started)
+			cancel()
+			err := receive(t, h.ctx, result)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.ErrorContains(t, err, "youdubot: "+operation)
+		})
+	}
+}
+
+func TestMediaWaitEndsWhenClientStops(t *testing.T) {
+	t.Parallel()
+
+	var connections atomic.Int32
+	endSession := make(chan struct{})
+	server := newFakeServer(t, func(s fakeSocket) {
+		if connections.Add(1) == 1 {
+			if _, ok := s.accept(map[string]any{"token": "session"}); ok {
+				select {
+				case <-endSession:
+				case <-s.ctx.Done():
+				}
+			}
+			return
+		}
+		if auth, ok := s.read(); ok {
+			s.ack(auth, youdubot.CodeAuthFailed, nil)
+		}
+	}, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("media request sent after the client stopped")
+		w.WriteHeader(http.StatusInternalServerError)
 	})
+	h := start(t, server, newRecorder())
+
+	reader := uploadReaderFunc(func(p []byte) (int, error) {
+		close(endSession)
+		var protocol *youdubot.ProtocolError
+		require.ErrorAs(t, receive(t, h.ctx, h.result), &protocol)
+		require.Equal(t, youdubot.CodeAuthFailed, protocol.Code)
+		return copy(p, "buffered content"), io.EOF
+	})
+	_, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", reader)
+	require.ErrorIs(t, err, youdubot.ErrClosed)
+	body, err := h.client.Download(h.ctx, youdubot.Media{Kind: youdubot.MediaFile, ID: "file-1"})
+	if body != nil {
+		assert.NoError(t, body.Close())
+	}
+	require.ErrorIs(t, err, youdubot.ErrClosed)
 }

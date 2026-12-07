@@ -464,12 +464,14 @@ func TestMalformedFramesAreSkipped(t *testing.T) {
 		if _, ok := s.accept(map[string]any{"token": "session"}); !ok {
 			return
 		}
-		if s.raw(`not json`) && s.raw(`{"cmd":"unknown"}`) && s.message("bad", `"not an object"`) && s.message("good", textMessage) {
+		if s.raw(`not json`) && s.raw(`{"cmd":"unknown"}`) && s.message("bad", `"not an object"`) &&
+			s.raw(`{"cmd":"event_callback","body":{"eventType":"sessionCreated","sessionId":"{group}"}}`) &&
+			s.message("good", textMessage) {
 			s.drain()
 		}
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, rec)
+	h := start(t, server, youdubot.HandlerFunc(rec.HandleMessage))
 
 	m := receive(t, h.ctx, rec.messages)
 	assert.Equal(t, "hello", m.Text)
@@ -483,7 +485,8 @@ func TestFullQueueDropsWithoutBlockingACKs(t *testing.T) {
 		if _, ok := s.accept(map[string]any{"token": "session"}); !ok {
 			return
 		}
-		if !s.message("kept", textMessage) || !s.message("dropped", textMessage) {
+		if !s.message("kept", textMessage) || !s.message("dropped", textMessage) ||
+			!s.raw(`{"cmd":"event_callback","body":{"eventType":"sessionCreated","sessionId":"{group}"}}`) {
 			return
 		}
 		if f, ok := s.read(); ok && s.ack(f, 0, nil) {
@@ -492,18 +495,31 @@ func TestFullQueueDropsWithoutBlockingACKs(t *testing.T) {
 	}, nil)
 	release := make(chan struct{})
 	handled := make(chan string, 2)
-	h := start(t, server, youdubot.HandlerFunc(func(ctx context.Context, m *youdubot.Message) {
+	handleMessage := youdubot.HandlerFunc(func(ctx context.Context, m *youdubot.Message) {
 		select {
 		case <-release:
 		case <-ctx.Done():
 		}
 		handled <- m.Text
-	}), youdubot.WithQueueSize(1))
+	})
+	h := start(t, server, messageAndEventHandler{
+		Handler: handleMessage,
+		onEvent: func(context.Context, *youdubot.Event) { t.Error("received event after queue overflow") },
+	}, youdubot.WithQueueSize(1))
 
 	require.NoError(t, h.client.Send(h.ctx, youdubot.SingleChat("42"), youdubot.Text("ACKs are not blocked by the backlog")))
-	assert.EqualValues(t, 1, h.client.Status().Dropped)
+	assert.EqualValues(t, 2, h.client.Status().Dropped)
 	close(release)
 	assert.Equal(t, "hello", receive(t, h.ctx, handled))
+}
+
+type messageAndEventHandler struct {
+	youdubot.Handler
+	onEvent func(context.Context, *youdubot.Event)
+}
+
+func (h messageAndEventHandler) HandleEvent(ctx context.Context, event *youdubot.Event) {
+	h.onEvent(ctx, event)
 }
 
 func TestEventsReachEventHandler(t *testing.T) {

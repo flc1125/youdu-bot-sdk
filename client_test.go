@@ -72,6 +72,12 @@ func TestReplyAndSend(t *testing.T) {
 	assert.True(t, status.Ready)
 	assert.Equal(t, "71", status.BotGID)
 
+	require.ErrorContains(t, h.client.Send(h.ctx, m.Chat, nil), "content is nil")
+	require.ErrorContains(t, h.client.Reply(h.ctx, m, youdubot.Text(" ")), "text is empty")
+	canceled, cancel := context.WithCancel(h.ctx)
+	cancel()
+	require.ErrorIs(t, h.client.Send(canceled, m.Chat, youdubot.Text("Canceled send")), context.Canceled)
+
 	require.NoError(t, h.client.Reply(h.ctx, m, youdubot.Text("Got it")))
 	require.NoError(t, h.client.Send(h.ctx, m.Chat, youdubot.Text("Notification")))
 	err := h.client.Send(h.ctx, m.Chat, youdubot.Text("Rejected"))
@@ -163,6 +169,47 @@ func TestRepliesToOneMessageAreSerialized(t *testing.T) {
 		wg.Go(func() { assert.NoError(t, h.client.Reply(h.ctx, m, text)) })
 	}
 	wg.Wait()
+}
+
+func TestCanceledReplyDoesNotReusePendingRequestID(t *testing.T) {
+	t.Parallel()
+
+	firstReceived := make(chan struct{})
+	allowACK, releaseACK := context.WithCancel(t.Context())
+	defer releaseACK()
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("callback-1", textMessage) {
+			return
+		}
+		first, ok := s.read()
+		if !ok {
+			return
+		}
+		assert.Equal(t, "callback-1", first.Headers.ReqID)
+		close(firstReceived)
+		<-allowACK.Done()
+		if !s.ack(first, 0, nil) {
+			return
+		}
+		if next, ok := s.read(); ok && s.ack(next, 0, nil) {
+			assert.Equal(t, "send_msg", next.Cmd)
+			s.drain()
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec)
+
+	m := receive(t, h.ctx, rec.messages)
+	firstResult := make(chan error, 1)
+	go func() { firstResult <- h.client.Reply(h.ctx, m, youdubot.Text("First reply")) }()
+	receive(t, h.ctx, firstReceived)
+	canceled, cancel := context.WithCancel(h.ctx)
+	cancel()
+	require.ErrorIs(t, h.client.Reply(canceled, m, youdubot.Text("Canceled reply")), context.Canceled)
+
+	releaseACK()
+	require.NoError(t, receive(t, h.ctx, firstResult))
+	require.NoError(t, h.client.Send(h.ctx, m.Chat, youdubot.Text("Following send")))
 }
 
 func TestTimedOutReplyKeepsConnection(t *testing.T) {
@@ -276,6 +323,116 @@ func TestTokenInvalidFallsBackToSubscribe(t *testing.T) {
 	assert.Equal(t, "71", h.client.Status().BotGID)
 }
 
+func TestTokenInvalidDuringSessionForcesSubscribe(t *testing.T) {
+	t.Parallel()
+
+	var connections atomic.Int32
+	reauthenticating := make(chan struct{})
+	server := newFakeServer(t, func(s fakeSocket) {
+		switch connections.Add(1) {
+		case 1:
+			if _, ok := s.accept(map[string]any{"token": "old"}); !ok {
+				return
+			}
+			if f, ok := s.read(); ok && s.ack(f, youdubot.CodeTokenInvalid, nil) {
+				s.drain()
+			}
+		case 2:
+			auth, ok := s.read()
+			if !ok || !assert.Equal(t, "subscribe", auth.Cmd) {
+				return
+			}
+			close(reauthenticating)
+			if !s.ack(auth, 0, map[string]any{"token": "new"}) {
+				return
+			}
+			if f, ok := s.read(); ok && s.ack(f, 0, nil) {
+				assert.Equal(t, "new", f.Headers.Token)
+				s.drain()
+			}
+		default:
+			t.Error("unexpected connection")
+		}
+	}, nil)
+	h := start(t, server, newRecorder())
+
+	chat := youdubot.SingleChat("42")
+	err := h.client.Send(h.ctx, chat, youdubot.Text("First"))
+	var rejected *youdubot.ProtocolError
+	require.ErrorAs(t, err, &rejected)
+	assert.Equal(t, youdubot.CodeTokenInvalid, rejected.Code)
+	receive(t, h.ctx, reauthenticating)
+	require.NoError(t, h.client.Send(h.ctx, chat, youdubot.Text("Second")))
+}
+
+func TestAuthenticationRetriesInvalidACKs(t *testing.T) {
+	t.Parallel()
+
+	var connections atomic.Int32
+	server := newFakeServer(t, func(s fakeSocket) {
+		switch connections.Add(1) {
+		case 1:
+			_, _ = s.accept(map[string]any{"gid": "71"})
+		case 2:
+			_, _ = s.accept(map[string]any{"token": 42})
+		case 3:
+			_, _ = s.read() // Disconnect without an ACK.
+		case 4:
+			if _, ok := s.accept(map[string]any{"token": "session", "gid": "72"}); ok {
+				s.drain()
+			}
+		default:
+			t.Error("unexpected connection")
+		}
+	}, nil)
+	client := newClient(t, server)
+	failures := make(chan youdubot.Status, 3)
+	youdubot.SetBackoff(client, func(int) time.Duration {
+		select {
+		case failures <- client.Status():
+		default:
+		}
+		return 0
+	})
+	h := run(t, client, newRecorder())
+
+	for _, want := range []string{"subscribe ACK has no token", "decode subscribe ACK", "await subscribe ACK"} {
+		status := receive(t, h.ctx, failures)
+		assert.False(t, status.Ready)
+		assert.Empty(t, status.BotGID)
+		assert.ErrorContains(t, status.LastError, want)
+	}
+	require.NoError(t, client.WaitReady(h.ctx))
+	assert.Equal(t, youdubot.Status{Ready: true, BotGID: "72"}, client.Status())
+}
+
+func TestAuthenticationBuffersCallbacksUpToQueueLimit(t *testing.T) {
+	t.Parallel()
+
+	server := newFakeServer(t, func(s fakeSocket) {
+		auth, ok := s.read()
+		if !ok || !s.message("kept", textMessage) || !s.message("dropped", textMessage) {
+			return
+		}
+		if !s.ack(auth, 0, map[string]any{"token": "session", "gid": "71"}) {
+			return
+		}
+		if reply, ok := s.read(); ok {
+			assert.Equal(t, "kept", reply.Headers.ReqID)
+			if s.ack(reply, 0, nil) {
+				s.drain()
+			}
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec, youdubot.WithQueueSize(1))
+
+	m := receive(t, h.ctx, rec.messages)
+	assert.True(t, m.Mentioned)
+	assert.EqualValues(t, 1, h.client.Status().Dropped)
+	require.NoError(t, h.client.Reply(h.ctx, m, youdubot.Text("Got it")))
+}
+
 func TestAuthRejectionStopsRun(t *testing.T) {
 	t.Parallel()
 
@@ -307,7 +464,7 @@ func TestMalformedFramesAreSkipped(t *testing.T) {
 		if _, ok := s.accept(map[string]any{"token": "session"}); !ok {
 			return
 		}
-		if s.raw(`not json`) && s.message("bad", `"not an object"`) && s.message("good", textMessage) {
+		if s.raw(`not json`) && s.raw(`{"cmd":"unknown"}`) && s.message("bad", `"not an object"`) && s.message("good", textMessage) {
 			s.drain()
 		}
 	}, nil)
@@ -354,6 +511,9 @@ func TestEventsReachEventHandler(t *testing.T) {
 
 	server := newFakeServer(t, func(s fakeSocket) {
 		if _, ok := s.accept(map[string]any{"token": "session"}); !ok {
+			return
+		}
+		if !s.raw(`{"cmd":"event_callback","headers":{"reqId":"bad"},"body":"not an object"}`) {
 			return
 		}
 		if s.raw(`{"cmd":"event_callback","headers":{"reqId":"e-1"},"body":{"eventType":"sessionCreated",

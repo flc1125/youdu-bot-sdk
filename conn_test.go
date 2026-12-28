@@ -40,8 +40,9 @@ func TestWriteFailureMarksDeliveryUnknown(t *testing.T) {
 	connCtx, cancelConn := context.WithCancelCause(ctx)
 	defer cancelConn(nil)
 	cn := &conn{ws: ws, ctx: connCtx, cancel: cancelConn}
-	err = cn.roundTrip(ctx, wire.CmdSend, "request-1", wire.Outbound{}, time.Second)
+	result, err := cn.roundTrip(ctx, wire.CmdSend, "request-1", wire.Outbound{}, time.Second)
 	require.ErrorIs(t, err, ErrDeliveryUnknown)
+	assert.Equal(t, DeliveryResult{Command: wire.CmdSend, RequestID: "request-1"}, result)
 	assert.ErrorIs(t, context.Cause(cn.ctx), err)
 	assert.Empty(t, cn.acks.waiting)
 }

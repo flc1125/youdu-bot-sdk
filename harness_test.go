@@ -77,6 +77,17 @@ func (s fakeSocket) drain() {
 	<-s.conn.CloseRead(s.ctx).Done()
 }
 
+// confirmBarrier checks that the next frame is the test's final send.
+// An unexpected retry or continuation would arrive in its place.
+func (s fakeSocket) confirmBarrier() {
+	s.t.Helper()
+	if last, ok := s.read(); ok && s.ack(last, 0, nil) {
+		assert.Equal(s.t, "send_msg", last.Cmd)
+		assert.Equal(s.t, "barrier", last.Body["chatId"])
+		s.drain()
+	}
+}
+
 const textMessage = `{"msgId":"m-1","chatType":"group","chatId":"{group}","msgType":"text",
 	"from":{"userId":9007199254740993,"account":"demo","name":"Test User"},
 	"text":{"content":"hello"},"raw":{"decoded":{"atUser":["71"]}}}`

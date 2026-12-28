@@ -29,7 +29,26 @@ const (
 	// CodeTokenInvalid means Youdu rejected the session token. The client
 	// automatically re-authenticates.
 	CodeTokenInvalid = wire.CodeTokenInvalid
+	// CodeContextMissing means the callback's reply context is unavailable.
+	CodeContextMissing = wire.CodeContextMissing
 )
+
+// FallbackError reports both failures from [Client.ReplyWithFallback].
+// Unwrapping it exposes the final send error, including [ErrDeliveryUnknown].
+type FallbackError struct {
+	// Reply is the original rejection with [CodeContextMissing].
+	Reply *ProtocolError
+	// Send is the error from sending directly to the original chat.
+	Send error
+}
+
+// Error describes both attempts.
+func (e *FallbackError) Error() string {
+	return fmt.Sprintf("%v, fallback failed: %v", e.Reply, e.Send)
+}
+
+// Unwrap returns the final send error.
+func (e *FallbackError) Unwrap() error { return e.Send }
 
 // ProtocolError reports a request rejected by the Youdu server.
 type ProtocolError struct {

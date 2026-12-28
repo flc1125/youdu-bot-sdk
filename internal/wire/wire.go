@@ -33,6 +33,8 @@ const (
 	CodeAuthFailed = 1101
 	// CodeTokenInvalid indicates a rejected session token.
 	CodeTokenInvalid = 1102
+	// CodeContextMissing means the server no longer has the reply context.
+	CodeContextMissing = 1202
 )
 
 // Headers are shared by all frames.
@@ -84,6 +86,12 @@ type Auth struct {
 	Token    string     `json:"token"`
 	GID      ID         `json:"gid"`
 	OwnerGID OptionalID `json:"ownerGid"`
+}
+
+// Delivery carries optional message identifiers from a successful send or reply ACK.
+type Delivery struct {
+	MsgID  OptionalID `json:"msgId"`
+	MsgUID OptionalID `json:"msgUid"`
 }
 
 // Message is the body of a [CmdMessage] callback.

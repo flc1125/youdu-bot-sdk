@@ -31,6 +31,14 @@
 //
 //	err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 //
+// Use [Client.SendWithResult] or [Client.ReplyWithResult] to inspect the
+// server acknowledgment. [Client.ReplyWithFallback] allows one direct send
+// after an explicit [CodeContextMissing] rejection. An [ErrDeliveryUnknown]
+// outcome may indicate that the message was already delivered.
+//
+// For long text, [Client.SendTextParts] and [Client.ReplyTextParts] use
+// [SplitText] and stop on the first unsuccessful part.
+//
 // To send a local file, call [Client.Upload] and pass the returned [Media] to
 // [Client.Send] or [Client.Reply]. Use [Client.Download] to read an attachment
 // from an incoming message.

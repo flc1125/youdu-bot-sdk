@@ -35,16 +35,20 @@ func TestInvalidMessageContent(t *testing.T) {
 		{"nil media", (*youdubot.Media)(nil), "content is nil"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sent, err := h.client.SendWithResult(h.ctx, in.Message.Chat, tc.content)
+			sent, err := h.client.Send(h.ctx, in.Message.Chat, tc.content)
 			require.ErrorContains(t, err, tc.want)
 			assert.Zero(t, sent)
-			reply, err := in.ReplyWithFallback(h.ctx, tc.content)
+			reply, err := in.Reply(h.ctx, tc.content, youdubot.WithFallback())
 			require.ErrorContains(t, err, tc.want)
 			assert.Zero(t, reply)
 		})
 	}
+	reply, err := in.Reply(h.ctx, youdubot.Text("ignored"), youdubot.WithFallback(), nil)
+	require.ErrorContains(t, err, "option is nil")
+	assert.Zero(t, reply)
 	valid := youdubot.Text("valid \uFFFD")
-	require.NoError(t, h.client.Send(h.ctx, youdubot.SingleChat("barrier"), &valid))
+	_, err = h.client.Send(h.ctx, youdubot.SingleChat("barrier"), &valid)
+	require.NoError(t, err)
 }
 
 func TestDeliveryResult(t *testing.T) {
@@ -89,8 +93,9 @@ func testAcknowledged(t *testing.T) {
 	assert.NotContains(t, string(encoded), "private")
 	assert.NotContains(t, string(encoded), "session")
 
-	sent, err := h.client.SendWithResult(h.ctx, in.Message.Chat, youdubot.Text("ok"))
+	sent, err := h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("ok"))
 	require.NoError(t, err)
+	assert.False(t, sent.FallbackAttempted)
 	assert.Equal(t, "send_msg", sent.Command)
 	assert.Regexp(t, `^send_msg_`, sent.RequestID)
 	require.NotNil(t, sent.AckCode)
@@ -98,7 +103,7 @@ func testAcknowledged(t *testing.T) {
 	assert.Empty(t, sent.MessageID)
 	assert.Empty(t, sent.MessageUID)
 
-	rejected, err := h.client.SendWithResult(h.ctx, in.Message.Chat, youdubot.Text("no"))
+	rejected, err := h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("no"))
 	perr, ok := errors.AsType[*youdubot.ProtocolError](err)
 	require.True(t, ok)
 	assert.Equal(t, 403, perr.Code)
@@ -108,7 +113,7 @@ func testAcknowledged(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(h.ctx)
 	cancel()
-	unsent, err := h.client.SendWithResult(ctx, in.Message.Chat, youdubot.Text("canceled"))
+	unsent, err := h.client.Send(ctx, in.Message.Chat, youdubot.Text("canceled"))
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	assert.Empty(t, unsent)
@@ -139,12 +144,12 @@ func testUnknownDelivery(t *testing.T) {
 	youdubot.SetBackoff(client, func(int) time.Duration { return time.Hour })
 	h := run(t, client, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
-	first, err := client.SendWithResult(h.ctx, in.Message.Chat, youdubot.Text("timeout"))
+	first, err := client.Send(h.ctx, in.Message.Chat, youdubot.Text("timeout"))
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Nil(t, first.AckCode)
 	assert.NotEmpty(t, first.RequestID)
-	second, err := client.SendWithResult(h.ctx, in.Message.Chat, youdubot.Text("rejected"))
+	second, err := client.Send(h.ctx, in.Message.Chat, youdubot.Text("rejected"))
 	require.Error(t, err)
 	assert.NotEqual(t, first.RequestID, second.RequestID)
 	require.NotNil(t, second.AckCode)

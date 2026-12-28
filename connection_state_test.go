@@ -72,7 +72,8 @@ func TestConnectionStateChanges(t *testing.T) {
 			if attempt == 3 {
 				// A snapshot can be held indefinitely without stalling the socket.
 				receive(t, ctx, server.pings)
-				require.NoError(t, client.Send(ctx, youdubot.SingleChat("peer"), youdubot.Text("ok")))
+				_, err := client.Send(ctx, youdubot.SingleChat("peer"), youdubot.Text("ok"))
+				require.NoError(t, err)
 			}
 			advance <- struct{}{}
 		}

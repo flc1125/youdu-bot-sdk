@@ -158,9 +158,11 @@ Change the message parameter from `*youdubot.Message` to `*youdubot.Incoming` an
 | --- | --- |
 | `client.Run(ctx, youdubot.HandlerFunc(fn))` | `client.Run(ctx, youdubot.Handlers{Message: fn})` |
 | `Handler` and optional `EventHandler` interfaces | `youdubot.Handlers{Message: bot.HandleMessage, Event: bot.HandleEvent}` |
+| `err := client.Send(ctx, to, content)` | `_, err := client.Send(ctx, to, content)` |
+| `client.SendWithResult(ctx, to, content)` | `client.Send(ctx, to, content)` |
 | `err := client.Reply(ctx, m, content)` | `_, err := in.Reply(ctx, content)` |
 | `client.ReplyWithResult(ctx, m, content)` | `in.Reply(ctx, content)` |
-| `client.ReplyWithFallback(ctx, m, content)` | `in.ReplyWithFallback(ctx, content)` |
+| `client.ReplyWithFallback(ctx, m, content)` or `in.ReplyWithFallback(ctx, content)` | `in.Reply(ctx, content, youdubot.WithFallback())` |
 | `client.ReplyTextParts(ctx, m, text, limit)` | `in.ReplyTextParts(ctx, text, limit)` |
 | `client.KnowledgeBase(m)` | `in.KnowledgeBase()` |
 
@@ -173,7 +175,7 @@ Change the message parameter from `*youdubot.Message` to `*youdubot.Incoming` an
 ### Sending messages
 
 ```go
-err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
+_, err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 ```
 
 Use `SingleChat(userID)` for a single chat and `GroupChat(chatID)` for a group chat. Always specify the chat type so that a group ID cannot be interpreted as a user ID.
@@ -184,10 +186,10 @@ While no connection is ready, `Send`, `Reply`, `Upload` and `Download` wait for 
 
 ### Delivery results and expired replies
 
-`client.Send`, `client.SendWithResult` and `in.Reply` each make one attempt. Both `client.SendWithResult` and `in.Reply` return a `DeliveryResult` with request and acknowledgment (ACK) details.
+`client.Send` and `in.Reply` each make one attempt by default. Both return a `DeliveryResult` with request and acknowledgment (ACK) details, including the request ID when the outcome is unknown.
 
 ```go
-result, err := client.SendWithResult(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
+result, err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 if errors.Is(err, youdubot.ErrDeliveryUnknown) {
 	return fmt.Errorf("check delivery of request %s before retrying: %w", result.RequestID, err)
 }
@@ -204,32 +206,40 @@ fmt.Println(result.Command, result.MessageID)
 | Write attempted without a conclusive ACK | `RequestID` set, `AckCode == nil` | Wraps `ErrDeliveryUnknown` |
 | No write attempted | Zero value | Validation, connection or context error |
 
-`RequestID` correlates requests and ACKs. Multiple replies can share one callback request ID. `MessageID` and `MessageUID` come only from `body.msgId` and `body.msgUid` in a successful ACK. Both may be empty. The result omits credentials and the raw frame. Acceptance does not guarantee that the recipient has read the message.
+`RequestID` correlates requests and ACKs. Multiple replies can share one callback request ID, so avoid using it as a global idempotency key. `MessageID` and `MessageUID` come only from `body.msgId` and `body.msgUid` in a successful ACK. Both may be empty. The result omits credentials and the raw frame. Acceptance does not guarantee that the recipient has read the message.
 
-To allow **one direct send** after an explicit `1202` (`CodeContextMissing`) reply rejection, call `ReplyWithFallback` inside the handler.
+Pass `WithFallback()` to a single reply to allow **one direct send** after an explicit `1202` (`CodeContextMissing`) rejection.
 
 ```go
-result, err := in.ReplyWithFallback(ctx, youdubot.Text("Report ready"))
+result, err := in.Reply(ctx, youdubot.Text("Report ready"), youdubot.WithFallback())
+if result.FallbackAttempted {
+	slog.InfoContext(ctx, "attempted direct send", "request_id", result.RequestID)
+}
 if err != nil {
 	return err
 }
-fmt.Println(result.Command) // respond_msg for a reply, send_msg for a fallback
 ```
 
-The callback must explicitly supply a single or group chat and a nonempty, nonzero ID without surrounding whitespace. Changing `m.Chat` disables the fallback. If the route is unavailable, the original rejection is returned. Timeouts, disconnects and other rejection codes never trigger a resend. If both attempts fail, `*FallbackError` exposes `Reply` and `Send`. Unwrapping it inspects the final send error.
+The callback must explicitly supply a single or group chat and a nonempty, nonzero ID without surrounding whitespace. Changing `m.Chat` disables the fallback. If the route is unavailable, the original rejection is returned. Timeouts, disconnects and other rejection codes never trigger a resend.
+
+The result describes the last attempt. `FallbackAttempted` is true once the SDK attempts the direct write, even if that send fails or its outcome is unknown. If both operations fail, `*FallbackError` exposes `Reply` and `Send`. Unwrapping it inspects the final send error.
 
 ### Long text
 
-Use `SendTextParts` to send a sequence or `ReplyTextParts` to reply with the first part and send the rest directly to the same chat. The latter checks the original route before the first write using the same rules as `ReplyWithFallback`. It holds the reply lock for the sequence and never falls back. Each part waits for the preceding ACK.
+Use `SendTextParts` to send a sequence or `ReplyTextParts` to reply with the first part and send the rest directly to the same chat. A single part only needs a valid reply context. For multiple parts, `ReplyTextParts` checks the original route before the first write using the same rules as `WithFallback()`. It holds the reply lock for the sequence and never falls back. Each part waits for the preceding ACK.
 
 ```go
 progress, err := in.ReplyTextParts(ctx, report, 0)
+if errors.Is(err, youdubot.ErrDeliveryUnknown) {
+	return fmt.Errorf("check part %d (request %s) before retrying: %w",
+		progress.FailedPart, progress.FailedDelivery.RequestID, err)
+}
 if err != nil {
-	return fmt.Errorf("confirmed %d parts, failed part %d: %w", progress.Confirmed, progress.FailedPart, err)
+	return fmt.Errorf("confirmed %d parts: %w", progress.Confirmed, err)
 }
 ```
 
-`FailedPart` is one-based and stays zero on success or a preflight failure. On `ErrDeliveryUnknown` the failed part may have arrived. Check it before retrying. Later parts are never sent after an error.
+`Confirmed` counts accepted parts. `FailedPart` is one-based and stays zero on success or a preflight failure. `FailedDelivery` holds the failed part's delivery result and is zero if no write was attempted for that part. If the second part times out after the first was accepted, `Confirmed` is 1, `FailedPart` is 2 and `FailedDelivery` has a request ID with a nil `AckCode`. That part may have arrived. The SDK stops immediately and never retries the sequence.
 
 `SplitText(report, limit)` previews the exact parts. A zero limit uses `DefaultTextLimit` (4,000 UTF-16 code units), the reference plugin's setting. Adjust it for your server. The splitter prefers paragraphs, newlines and whitespace near the end of a part, preserves all whitespace and keeps Unicode code points intact. It rejects invalid UTF-8, negative limits and limits too small for a single code point.
 
@@ -246,7 +256,7 @@ media, err := client.Upload(ctx, youdubot.MediaImage, "chart.png", f)
 if err != nil {
 	return err
 }
-err = client.Send(ctx, youdubot.SingleChat(userID), media)
+_, err = client.Send(ctx, youdubot.SingleChat(userID), media)
 ```
 
 `Upload` streams files whose remaining length it can determine using `Len` or `io.Seeker`. If seeking fails to restore the original position, the upload stops before making an HTTP request. For inputs of unknown length, the SDK buffers the file in memory. Use `WithUploadBufferLimit(8 << 20)` to cap each such file at 8 MiB. The SDK reads up to one extra byte to detect overflow and rejects the entire file if it exceeds the limit.

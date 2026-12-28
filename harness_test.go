@@ -175,6 +175,13 @@ type harness struct {
 	result <-chan error
 }
 
+// sendBarrier pairs with fakeSocket.confirmBarrier after the operation under test.
+func (h harness) sendBarrier(t *testing.T) {
+	t.Helper()
+	_, err := h.client.Send(h.ctx, youdubot.SingleChat("barrier"), youdubot.Text("done"))
+	require.NoError(t, err)
+}
+
 // start creates a client and runs it in the background until the test ends.
 func start(t *testing.T, server *fakeServer, h youdubot.Handlers, opts ...youdubot.Option) harness {
 	t.Helper()

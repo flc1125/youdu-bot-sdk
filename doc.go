@@ -30,15 +30,16 @@
 //
 // Use [SingleChat] or [GroupChat] to specify the destination for [Client.Send].
 //
-//	err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
+//	_, err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 //
-// Use [Client.SendWithResult] or [Incoming.Reply] to inspect the
-// server acknowledgment. [Incoming.ReplyWithFallback] allows one direct send
-// after an explicit [CodeContextMissing] rejection. An [ErrDeliveryUnknown]
-// outcome may indicate that the message was already delivered.
+// Both [Client.Send] and [Incoming.Reply] return a [DeliveryResult] and an
+// error. Pass [WithFallback] to a reply to allow one direct send after an
+// explicit [CodeContextMissing] rejection. An [ErrDeliveryUnknown] outcome
+// means the message may have been delivered.
 //
 // For long text, [Client.SendTextParts] and [Incoming.ReplyTextParts] use
-// [SplitText] and stop on the first unsuccessful part.
+// [SplitText] and stop on the first unsuccessful part. Inspect
+// [TextPartsResult.FailedDelivery] for that part's request and ACK.
 //
 // To send a local file, call [Client.Upload] and pass the returned [Media] to
 // [Client.Send] or [Incoming.Reply]. Use [Client.Download] to read an attachment
@@ -48,7 +49,7 @@
 //	if err != nil {
 //		return err
 //	}
-//	err = client.Send(ctx, youdubot.SingleChat(userID), media)
+//	_, err = client.Send(ctx, youdubot.SingleChat(userID), media)
 //
 // # Read-only queries
 //

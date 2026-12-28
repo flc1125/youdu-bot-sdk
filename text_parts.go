@@ -74,6 +74,9 @@ type TextPartsResult struct {
 	// FailedPart is the one-based index of the first unsuccessful part.
 	// It is zero on success or when the operation stops before the sequence starts.
 	FailedPart int
+	// FailedDelivery describes the failed part's request and ACK. It is
+	// zero on success or when no write was attempted for that part.
+	FailedDelivery DeliveryResult
 }
 
 // SendTextParts uses [SplitText] to send a long message to a chat.
@@ -87,15 +90,12 @@ func (c *Client) SendTextParts(ctx context.Context, to Chat, text string, limit 
 }
 
 // ReplyTextParts replies with the first part, then sends the remaining parts
-// directly to the original chat. The callback must have supplied an
-// explicit, unchanged chat ID and type. It never falls back or retries a part.
+// directly to the original chat. Only multi-part replies require an explicit,
+// unchanged chat ID and type. It never falls back or retries a part.
 // The limit has the same meaning as in [SplitText].
 func (in *Incoming) ReplyTextParts(ctx context.Context, text string, limit int) (TextPartsResult, error) {
 	if !in.canReply() {
 		return TextPartsResult{}, ErrNotReplyable
-	}
-	if !in.hasReplyChat() {
-		return TextPartsResult{}, errors.New("youdubot: reply parts require the original chat ID and type")
 	}
 	return in.client.sendParts(ctx, in.replyChat, in, text, limit)
 }
@@ -115,6 +115,9 @@ func (c *Client) sendParts(ctx context.Context, to Chat, in *Incoming, text stri
 		return progress, err
 	}
 	if in != nil {
+		if len(parts) > 1 && !in.hasReplyChat() {
+			return progress, errors.New("youdubot: reply parts require the original chat ID and type")
+		}
 		if err := in.lockReply(ctx); err != nil {
 			return progress, err
 		}
@@ -122,13 +125,15 @@ func (c *Client) sendParts(ctx context.Context, to Chat, in *Incoming, text stri
 	}
 	for i, part := range parts {
 		body.Text.Content = part
+		var delivery DeliveryResult
 		if i == 0 && in != nil {
-			_, err = in.respond(ctx, body)
+			delivery, err = in.respond(ctx, body)
 		} else {
-			_, err = c.send(ctx, to, body)
+			delivery, err = c.send(ctx, to, body)
 		}
 		if err != nil {
 			progress.FailedPart = i + 1
+			progress.FailedDelivery = delivery
 			return progress, err
 		}
 		progress.Confirmed++

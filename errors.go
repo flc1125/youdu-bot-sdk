@@ -33,7 +33,7 @@ const (
 	CodeContextMissing = wire.CodeContextMissing
 )
 
-// FallbackError reports both failures from [Incoming.ReplyWithFallback].
+// FallbackError reports both failures from [Incoming.Reply] with [WithFallback].
 // Unwrapping it exposes the final send error, including [ErrDeliveryUnknown].
 type FallbackError struct {
 	// Reply is the original rejection with [CodeContextMissing].

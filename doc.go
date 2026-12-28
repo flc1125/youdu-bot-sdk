@@ -17,7 +17,7 @@
 //		return err
 //	}
 //	return client.Run(ctx, youdubot.HandlerFunc(func(ctx context.Context, m *youdubot.Message) {
-//		if m.Chat.Type == youdubot.ChatGroup && !m.Mentioned {
+//		if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
 //			return
 //		}
 //		if err := client.Reply(ctx, m, youdubot.Text("Got it")); err != nil {

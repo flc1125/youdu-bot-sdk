@@ -43,10 +43,9 @@ func TestMentionsToleratesMixedEntries(t *testing.T) {
 
 	var m Message
 	require.NoError(t, json.Unmarshal([]byte(`{"raw":{"decoded":{"atUser":[{"x":1},"8",71]}}}`), &m))
-	assert.True(t, m.Mentions("71"))
-	assert.True(t, m.Mentions("8"))
-	assert.False(t, m.Mentions("9"))
-	assert.False(t, m.Mentions(""))
+	users, all := m.Raw.Decoded.Mentions()
+	assert.Equal(t, []string{"8", "71"}, users)
+	assert.False(t, all)
 }
 
 func TestNewRequestID(t *testing.T) {
@@ -55,4 +54,36 @@ func TestNewRequestID(t *testing.T) {
 	id := NewRequestID(CmdSend)
 	assert.Regexp(t, regexp.MustCompile(`^send_msg_\d{13}_[0-9a-f]{8}$`), id)
 	assert.NotEqual(t, id, NewRequestID(CmdSend))
+}
+
+func TestPushedMetadata(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw     string
+		revoked bool
+		uid     string
+	}{
+		{`{"push":{"Msg":{"msgUid":9007199254740993,"msgType":"31"}}}`, true, "9007199254740993"},
+		{`{"push":{"Msg":{"msgUid":{},"msgType":20}}}`, true, ""},
+		{`{"push":{"Msg":{"msgUid":"old","msgType":0}}}`, false, "old"},
+		{`{"push":"opaque"}`, false, ""},
+		{`{}`, false, ""},
+	} {
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(`{"raw":`+tc.raw+`}`), &m))
+		p := m.Pushed()
+		assert.Equal(t, tc.uid, string(p.MsgUID))
+		assert.Equal(t, tc.revoked, IsRevoke(p.MsgType))
+	}
+}
+
+func TestMalformedNativeArrays(t *testing.T) {
+	t.Parallel()
+	var m Message
+	require.NoError(t, json.Unmarshal([]byte(`{"media":{},"raw":{"decoded":{"text":"unknown","atUser":[1,1,42,42,null]}}}`), &m))
+	assert.Empty(t, m.Media)
+	assert.Empty(t, m.Raw.Decoded.Text)
+	users, all := m.Raw.Decoded.Mentions()
+	assert.Equal(t, []string{"42"}, users)
+	assert.True(t, all)
 }

@@ -38,6 +38,9 @@ type Status struct {
 	Ready bool
 	// BotGID is the bot's user ID in the organization, from the most recent authentication.
 	BotGID string
+	// OwnerGID is the user ID of the current bot owner. It is empty when
+	// disconnected or when the current authentication supplied no owner.
+	OwnerGID string
 	// LastError is the most recent connection or disconnection error.
 	// A successful authentication clears it.
 	LastError error
@@ -152,6 +155,9 @@ func (c *Client) Status() Status {
 	defer c.mu.Unlock()
 	s := c.status
 	s.Ready = c.conn != nil && c.conn.ctx.Err() == nil
+	if s.Ready {
+		s.OwnerGID = c.conn.ownerGID
+	}
 	return s
 }
 
@@ -202,8 +208,9 @@ func (c *Client) dropped(cmd string) {
 
 // identity is the authentication result kept across connections for reconnect.
 type identity struct {
-	token string
-	gid   wire.ID
+	token    string
+	gid      wire.ID
+	ownerGID string
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

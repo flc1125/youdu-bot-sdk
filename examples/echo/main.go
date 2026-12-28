@@ -65,7 +65,10 @@ func serve(ctx context.Context, client *youdubot.Client, startupTimeout time.Dur
 
 func echo(client *youdubot.Client) youdubot.HandlerFunc {
 	return func(ctx context.Context, m *youdubot.Message) {
-		if m.Chat.Type == youdubot.ChatGroup && !m.Mentioned {
+		if m.Type == youdubot.MessageRevoke {
+			return
+		}
+		if m.Chat.Type != youdubot.ChatSingle && !m.Mentioned {
 			return
 		}
 		reply := youdubot.Text("Got it")

@@ -1,0 +1,41 @@
+{
+  "msgId": "fixture-msg-10",
+  "chatId": "fixture-group-10",
+  "chatType": "group",
+  "from": {
+    "account": "alice",
+    "userId": "1001",
+    "name": "Alice"
+  },
+  "createTime": 1760000000000,
+  "msgType": "text",
+  "text": {
+    "content": "请总结上面的方案"
+  },
+  "raw": {
+    "decoded": {
+      "msgType": 10,
+      "atUser": [
+        6463898,
+        1
+      ],
+      "reference": {
+        "msgId": "fixture-ref-1",
+        "sender": "1002",
+        "senderName": "Bob",
+        "sessionId": "fixture-group-10",
+        "time": 1759999990000,
+        "text": [
+          {
+            "txt": "方案 A 先做缓存"
+          }
+        ]
+      },
+      "text": [
+        {
+          "txt": "请总结上面的方案"
+        }
+      ]
+    }
+  }
+}

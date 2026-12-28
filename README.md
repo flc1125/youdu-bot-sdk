@@ -359,7 +359,7 @@ Durations and limits must be positive; `New` returns an error otherwise.
 `Send` and `Reply` return `nil` only after the server acknowledges the message.
 
 - **Multiple replies to one message** are sent one at a time in call order, and can be made from multiple goroutines. If a reply's ACK is still outstanding when the next reply starts, the SDK reconnects before sending it.
-- **Reconnects**: messages received before a reconnect can still be replied to afterwards.
+- **Use the client that received the message** for all reply methods, even when clients share credentials. The same client can still reply after reconnecting.
 - **Backlog and drops**: when the backlog exceeds the queue size set by `WithQueueSize`, new messages are dropped and counted in `Status().Dropped`. Backlog never delays heartbeats or ACKs.
 - **Deduplication** is up to the application. Redeliveries reach the handler. Prefer `Message.UID`, then fall back to `Message.ID`. Skip empty and `"0"` keys. Scope keys to the bot and chat, and bound the retention window. See the [batch example](metadata_test.go).
 
@@ -368,7 +368,7 @@ Durations and limits must be positive; `New` returns an error otherwise.
 | `ErrDeliveryUnknown` | The request may have been sent but no ACK arrived, so the message may have been delivered. Consider the impact of a duplicate before resending. |
 | `*ProtocolError` | The server rejected the request; `Code` and `Message` give the reason. `CodeAuthFailed` means the credentials are wrong. |
 | `ErrClosed` | `Run` has returned. The error also wraps the reason it exited. |
-| `ErrNotReplyable` | The message was not delivered by the SDK and cannot be replied to. |
+| `ErrNotReplyable` | The client did not receive the message or the callback had no request ID. |
 | `ErrAlreadyStarted` | `Run` was called more than once on the same `Client`. |
 
 Use `errors.Is` to check the `Err…` sentinels and `errors.AsType[*youdubot.ProtocolError](err)` to inspect server errors.

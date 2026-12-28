@@ -91,6 +91,44 @@ func TestReplyAndSend(t *testing.T) {
 	assert.ErrorIs(t, h.client.Reply(h.ctx, &youdubot.Message{}, youdubot.Text("x")), youdubot.ErrNotReplyable)
 }
 
+func TestRepliesRequireReceivingClient(t *testing.T) {
+	t.Parallel()
+
+	// Both clients use the same credentials and receive identical callbacks.
+	// The first write on each connection must be a reply to its own callback.
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("cb", textMessage) {
+			return
+		}
+		if reply, ok := s.read(); ok && s.ack(reply, 0, nil) {
+			assert.Equal(t, "respond_msg", reply.Cmd)
+			assert.Equal(t, "cb", reply.Headers.ReqID)
+			assert.Equal(t, map[string]any{"content": "own"}, reply.Body["text"])
+			s.drain()
+		}
+	}, nil)
+	a, b := newRecorder(), newRecorder()
+	first := start(t, server, a)
+	second := start(t, server, b)
+	m := receive(t, first.ctx, a.messages)
+	own := receive(t, second.ctx, b.messages)
+
+	const content = youdubot.Text("foreign")
+	require.ErrorIs(t, second.client.Reply(second.ctx, m, content), youdubot.ErrNotReplyable)
+	result, err := second.client.ReplyWithResult(second.ctx, m, content)
+	require.ErrorIs(t, err, youdubot.ErrNotReplyable)
+	assert.Zero(t, result)
+	result, err = second.client.ReplyWithFallback(second.ctx, m, content)
+	require.ErrorIs(t, err, youdubot.ErrNotReplyable)
+	assert.Zero(t, result)
+	progress, err := second.client.ReplyTextParts(second.ctx, m, "foreign", 3)
+	require.ErrorIs(t, err, youdubot.ErrNotReplyable)
+	assert.Zero(t, progress)
+
+	require.NoError(t, first.client.Reply(first.ctx, m, youdubot.Text("own")))
+	require.NoError(t, second.client.Reply(second.ctx, own, youdubot.Text("own")))
+}
+
 func TestReplyAfterReconnect(t *testing.T) {
 	t.Parallel()
 

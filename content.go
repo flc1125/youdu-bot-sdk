@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
@@ -14,10 +15,16 @@ type Content interface {
 	outbound() (wire.Outbound, error)
 }
 
-// Text is the plain-text body of an outgoing message.
+var errInvalidUTF8 = errors.New("youdubot: invalid UTF-8 text")
+
+// Text is the plain-text body of an outgoing message. It must be valid
+// UTF-8 and contain at least one non-whitespace character.
 type Text string
 
 func (t Text) outbound() (wire.Outbound, error) {
+	if !utf8.ValidString(string(t)) {
+		return wire.Outbound{}, errInvalidUTF8
+	}
 	if strings.TrimSpace(string(t)) == "" {
 		return wire.Outbound{}, errors.New("youdubot: text is empty")
 	}

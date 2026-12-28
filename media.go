@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -92,8 +93,11 @@ func (m Media) wire() wire.Media {
 // [Media] to [Client.Send] or [Client.Reply] to send the file.
 //
 // Upload waits for an authenticated connection before reading r. It streams r
-// if its length can be determined through Len or [io.Seeker]. Otherwise it
-// reads r into memory to determine the length, checking ctx between reads.
+// if its length can be determined through Len or [io.Seeker]. If seeking
+// cannot restore the original position, Upload fails before sending the file.
+// For unknown lengths it buffers r in memory, checking ctx between reads.
+// When [WithUploadBufferLimit] sets a positive limit, Upload reads at most
+// one byte past it and rejects oversized inputs before making an upload request.
 // A blocked read must return before buffering can observe cancellation.
 func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.Reader) (Media, error) {
 	if !kind.valid() {
@@ -102,11 +106,14 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 	if name == "" {
 		return Media{}, errors.New("youdubot: media name is required")
 	}
+	if nilArgument(r) {
+		return Media{}, errors.New("youdubot: media reader is nil")
+	}
 	if err := c.WaitReady(ctx); err != nil {
 		return Media{}, err
 	}
 	contentType := cmp.Or(mime.TypeByExtension(filepath.Ext(name)), "application/octet-stream")
-	body, err := newMultipartFile(ctx, name, contentType, r)
+	body, err := newMultipartFile(ctx, name, contentType, r, c.cfg.uploadBufferLimit)
 	if err != nil {
 		return Media{}, err
 	}
@@ -199,15 +206,24 @@ type multipartFile struct {
 	contentType string
 }
 
-func newMultipartFile(ctx context.Context, name, contentType string, r io.Reader) (*multipartFile, error) {
+func newMultipartFile(ctx context.Context, name, contentType string, r io.Reader, bufferLimit int64) (*multipartFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	size, ok := readerSize(r)
+	size, ok, err := readerSize(r)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
+		if bufferLimit > 0 && bufferLimit < math.MaxInt64 {
+			r = io.LimitReader(r, bufferLimit+1)
+		}
 		data, err := io.ReadAll(contextReader{ctx: ctx, reader: r})
 		if err != nil {
 			return nil, fmt.Errorf("youdubot: read media: %w", err)
+		}
+		if bufferLimit > 0 && int64(len(data)) > bufferLimit {
+			return nil, fmt.Errorf("youdubot: media exceeds upload buffer limit of %d bytes", bufferLimit)
 		}
 		r, size = bytes.NewReader(data), int64(len(data))
 	}
@@ -245,20 +261,23 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
-func readerSize(r io.Reader) (int64, bool) {
+func readerSize(r io.Reader) (int64, bool, error) {
 	switch v := r.(type) {
 	case interface{ Len() int }:
-		return int64(v.Len()), true
+		return int64(v.Len()), true, nil
 	case io.Seeker:
 		cur, err := v.Seek(0, io.SeekCurrent)
 		if err != nil {
-			return 0, false
+			return 0, false, nil
 		}
 		end, err := v.Seek(0, io.SeekEnd)
-		if _, rerr := v.Seek(cur, io.SeekStart); err != nil || rerr != nil {
-			return 0, false
+		// Buffering is safe only if we can still read from the original offset.
+		if _, restoreErr := v.Seek(cur, io.SeekStart); restoreErr != nil {
+			return 0, false, fmt.Errorf("youdubot: restore media reader position: %w", restoreErr)
 		}
-		return end - cur, true
+		if err == nil {
+			return end - cur, true, nil
+		}
 	}
-	return 0, false
+	return 0, false, nil
 }

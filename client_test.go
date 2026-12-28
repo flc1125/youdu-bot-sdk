@@ -19,6 +19,19 @@ import (
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
+func TestRunRejectsNilHandlersBeforeStarting(t *testing.T) {
+	t.Parallel()
+
+	client, err := youdubot.New("localhost", "test-bot", "secret")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, h := range []youdubot.Handler{nil, youdubot.HandlerFunc(nil), (*recorder)(nil)} {
+		assert.ErrorContains(t, client.Run(ctx, h), "Handler", "%T", h)
+		assert.Equal(t, youdubot.StateIdle, client.Status().State)
+	}
+}
+
 func TestReplyAndSend(t *testing.T) {
 	t.Parallel()
 

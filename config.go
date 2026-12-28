@@ -78,6 +78,13 @@ func WithQueueSize(n int) Option {
 	return optionFunc(func(c *config) { c.queueSize = n })
 }
 
+// WithUploadBufferLimit limits how many bytes [Client.Upload] may buffer per
+// file of unknown length. Zero (the default) disables the limit. Files with
+// known lengths stream directly and are unaffected.
+func WithUploadBufferLimit(n int64) Option {
+	return optionFunc(func(c *config) { c.uploadBufferLimit = n })
+}
+
 type config struct {
 	ep            endpoints
 	botID, secret string
@@ -88,6 +95,7 @@ type config struct {
 
 	heartbeat, pongTimeout, ackTimeout time.Duration
 	maxConcurrency, queueSize          int
+	uploadBufferLimit                  int64
 }
 
 func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
@@ -109,6 +117,9 @@ func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
 		queueSize:      256,
 	}
 	for _, opt := range opts {
+		if nilArgument(opt) {
+			return config{}, errors.New("youdubot: option is nil")
+		}
 		opt.apply(&c)
 	}
 	if c.heartbeat <= 0 || c.pongTimeout <= 0 || c.ackTimeout <= 0 {
@@ -116,6 +127,9 @@ func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
 	}
 	if c.maxConcurrency <= 0 || c.queueSize <= 0 {
 		return config{}, errors.New("youdubot: concurrency and queue size must be positive")
+	}
+	if c.uploadBufferLimit < 0 {
+		return config{}, errors.New("youdubot: negative upload buffer limit")
 	}
 	c.logger = cmp.Or(c.logger, slog.New(slog.DiscardHandler))
 	c.device = c.device.withDefaults()

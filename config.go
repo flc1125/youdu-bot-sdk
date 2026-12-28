@@ -29,8 +29,8 @@ type optionFunc func(*config)
 
 func (f optionFunc) apply(c *config) { f(c) }
 
-// WithTLSConfig sets the TLS configuration for the WebSocket connection and
-// media requests.
+// WithTLSConfig sets the TLS configuration for the WebSocket connection,
+// media requests and V5 queries.
 //
 // If cfg or its [tls.Config.RootCAs] field is nil, the client uses the system
 // trust store and the embedded Youdu CAs. With the client's default

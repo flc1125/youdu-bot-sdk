@@ -174,6 +174,7 @@ func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher, h Handler) error 
 			c.log.Warn("youdubot: ignored malformed callback", "error", err)
 			return nil
 		}
+		m.origin, m.senderID = c.origin, m.Sender.UserID
 		if !d.submit(m.Chat, func(ctx context.Context) { h.HandleMessage(ctx, m) }) {
 			c.dropped(f.Cmd)
 		}

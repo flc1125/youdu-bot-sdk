@@ -1,4 +1,4 @@
-// Package wire defines the message formats of the Youdu digital employee WebSocket and media APIs.
+// Package wire defines the Youdu digital employee WebSocket, media and V5 query formats.
 package wire
 
 import (

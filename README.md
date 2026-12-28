@@ -21,6 +21,7 @@ A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 - Inspect delivery acknowledgments, opt into a fallback for expired replies, and split long text into ordered parts
 - Upload and download images, files, voice messages and videos
 - Receive session events, such as the bot joining a group or a group being renamed
+- Query V5 session history and read knowledge base documents and revisions over HTTPS
 - Authentication, heartbeats, reconnects and delivery ACKs are handled for you
 - Embedded Youdu private CAs, so private deployments reached by IP work out of the box
 
@@ -233,6 +234,68 @@ if err != nil {
 defer body.Close()
 ```
 
+### Read-only V5 queries
+
+These methods use the bot credentials passed to `New` and obtain a separate V5 access token on the first query. They require no CLI installation. Existing WebSocket and media operations do not request this token. Use a context with a deadline for each query or sequence.
+
+We checked requests from [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 2026.12.25 against a local HTTPS test server and reviewed how the [DSH plugin](https://www.npmjs.com/package/@youdu/dsh-youdu-plugin) 2026.12.25 passes the sender's identity. Minimum server versions and live tenant permissions remain unverified. Verify both allowed and denied identities before exposing results to users.
+
+#### Sessions and history
+
+Import `github.com/flc1125/youdu-bot-sdk/im` for query and page types. The bot needs `im:read`. These calls work without `Run`. Depending on the bot's grants, the result can include conversations visible to its owner. **Check the requester's access independently** before sharing any history. Never automatically relay it to a different chat.
+
+```go
+func recentCount(ctx context.Context, client *youdubot.Client, sessionID string) (int, error) {
+	page, err := client.ListMessages(ctx, im.MessageQuery{SessionID: sessionID, Limit: 20})
+	return len(page.Messages), err
+}
+
+func sessionCount(ctx context.Context, client *youdubot.Client) (int, error) {
+	count := 0
+	for page, err := range client.SessionPages(ctx, im.SessionQuery{}) {
+		if err != nil {
+			return count, err
+		}
+		count += len(page.Sessions)
+	}
+	return count, nil
+}
+```
+
+Use `ListSessions` and `ListMessages` for a single page. Both default to 50 results, with limits of 100 sessions and 200 messages. Select a session by its `ID` from the listing. Titles may be missing or duplicated. `SessionPages` and `MessagePages` follow `NextCursor` and `NextBefore` while `HasMore` is true, including across empty pages. Breaking out of the loop stops requests. Stalled cursors yield `ErrInvalidCursor`.
+
+History covers V5 sync messages. `im.Message.Content` preserves the server string, which may be Base64 or empty. `Type` preserves numeric codes including unknown values. Historical messages have no reply context.
+
+#### Knowledge base
+
+The bot needs `kb:read`. Obtain a reader from the original callback on the receiving client. Every request carries that sender's numeric GID for the server to enforce access. Missing, invalid, modified or foreign sender identities return `ErrUntrustedSender`. Keep the reader scoped to the requesting user. A sender's permission does not establish access for everyone in a group.
+
+```go
+func changed(ctx context.Context, client *youdubot.Client, m *youdubot.Message, docID, versionID string) (bool, error) {
+	reader, err := client.KnowledgeBase(m)
+	if err != nil {
+		return false, err
+	}
+	current, err := reader.ReadDocument(ctx, docID)
+	if err != nil {
+		return false, err
+	}
+	previous, err := reader.ReadVersion(ctx, docID, versionID)
+	if err != nil {
+		return false, err
+	}
+	return current.Markdown != previous.Markdown, nil
+}
+```
+
+Use `ListWikis(ctx)`, `ListDocuments(ctx, wikiID)` and `ListVersions(ctx, docID)` to find IDs. Lists follow up to 100 pages of 500 records. Documents use the flat tree format. The [kb types](kb/kb.go) retain raw JSON for deployment-specific metadata. Treat it as private.
+
+`ReadDocuments(ctx, ids)` reads up to 200 documents sequentially in input order. Check both the returned error and each item's `Err`. Missing or individually denied documents have no content. A batch-wide error stops further reads and returns the completed prefix.
+
+#### Query errors
+
+`*QueryError` carries the HTTP status and `xy-status-code` without the response body. A token error (`70003`) triggers at most one refresh and retry. Access denial (`70004`), rate limiting (`70006`) and missing resources (`70007`) do not trigger retries. The SDK rejects redirects. `ErrInvalidQueryResponse` covers invalid responses and the 32 MiB limit per response or accumulated knowledge base result.
+
 ### Session events
 
 If the handler also implements `EventHandler`, it receives session events in arrival order alongside messages from the same chat. When caching titles, compare `Event.Version` within the same chat to detect stale updates. Use `Event.Time` when no version is available. Missing fields have their zero values.
@@ -343,6 +406,19 @@ Tests run against a local fake Youdu server and need no real environment. To ver
 ```sh
 go test -tags=integration -run '^TestLiveAuthentication$' -count=1 -v .
 ```
+
+The optional [read-only integration tests](query_integration_test.go) use the same test bot environment. Enable each scope separately. Leave both unset for offline work.
+
+| Test | Expected permission | Test inputs |
+| --- | --- | --- |
+| `TestLiveIMRead` | `YOUDU_TEST_IM=allow` or `deny` | For `allow` set `YOUDU_TEST_SESSION_ID`. The denial case checks the session list. |
+| `TestLiveKBRead` | `YOUDU_TEST_KB=allow` or `deny` | Set `YOUDU_TEST_SENDER_GID` and `YOUDU_TEST_DOC_ID`. For `allow` also set `YOUDU_TEST_WIKI_ID` and `YOUDU_TEST_VERSION_ID`. |
+
+```sh
+go test -tags=integration -run '^TestLive(IM|KB)Read$' -count=1 -v .
+```
+
+For the KB test, have the designated test user send `/sdk-kb-read-test` directly to the test bot when prompted. The handler does not reply. Tests report counts or error codes and omit message and document bodies.
 
 <a name="license"></a>
 

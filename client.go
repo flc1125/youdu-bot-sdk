@@ -21,6 +21,8 @@ const connectTimeout = 30 * time.Second
 type Client struct {
 	cfg     config
 	http    *http.Client
+	origin  *callbackOrigin
+	queries queryAuth
 	log     *slog.Logger
 	backoff func(attempt int) time.Duration
 
@@ -75,7 +77,8 @@ type Status struct {
 // New creates a client for the digital employee identified by botID and secret.
 // The baseURL argument accepts a Youdu server host name or IP address, such as
 // "https://youdu.example.com:7443". The defaults are HTTPS and port 7443.
-// [Client.Run] establishes the network connection.
+// [Client.Run] opens the WebSocket. V5 queries authenticate independently
+// over HTTPS on first use.
 func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 	cfg, err := newConfig(baseURL, botID, secret, opts)
 	if err != nil {
@@ -85,14 +88,17 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 		Proxy:               http.ProxyFromEnvironment,
 		TLSClientConfig:     clientTLSConfig(cfg.tls, cfg.ep.host),
 		TLSHandshakeTimeout: connectTimeout,
+		IdleConnTimeout:     90 * time.Second,
 	}
 	return &Client{
 		cfg: cfg,
 		http: &http.Client{
 			Transport: transport,
-			// The media API authenticates with x-token, which net/http does not strip when following redirects.
+			// Never forward media or V5 credentials to a redirect target.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		origin:  new(callbackOrigin),
+		queries: queryAuth{gate: make(chan struct{}, 1)},
 		log:     cfg.logger,
 		backoff: retryDelay,
 		changed: make(chan struct{}),

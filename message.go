@@ -126,12 +126,19 @@ type Message struct {
 	Raw json.RawMessage
 
 	reqID string
+	// Preserve callback provenance separately from the editable public fields.
+	origin   *callbackOrigin
+	senderID string
 	// replyChat retains the original explicit route for follow-up sends.
 	replyChat Chat
 	// replying serializes replies to this message: replies reuse the callback's reqId, so ACKs can only be
 	// matched in send order.
 	replying chan struct{}
 }
+
+// A unique, non-zero-sized marker ties a callback to its receiving client
+// without keeping the client and its credentials alive in stored messages.
+type callbackOrigin byte
 
 // Only a route supplied by the callback can authorize a follow-up send.
 // Legacy defaults and edits to the exported Chat must not redirect it.

@@ -8,10 +8,11 @@ import (
 )
 
 var (
-	// ErrAlreadyStarted is returned by a second start with [Client.Run].
+	// ErrAlreadyStarted is returned by a second call to [Client.Start] or
+	// [Client.Run] on the same client.
 	ErrAlreadyStarted = errors.New("youdubot: client has already been started")
 	// ErrClosed is wrapped by operations that require a connection after
-	// [Client.Run] stops. The returned error also wraps the reason Run exited.
+	// the client stops. The returned error also wraps the reason it stopped.
 	ErrClosed = errors.New("youdubot: client closed")
 	// ErrNotReplyable means the callback is unbound, its message was
 	// replaced, or the server supplied no request ID.
@@ -23,8 +24,8 @@ var (
 
 // Error codes returned by the Youdu server.
 const (
-	// CodeAuthFailed means Youdu rejected the credentials. [Client.Run]
-	// returns a [*ProtocolError] with this code when authentication fails.
+	// CodeAuthFailed means Youdu rejected the credentials. [Client.Run],
+	// [Client.Start] or [Run.Wait] returns a [*ProtocolError] with this code.
 	CodeAuthFailed = wire.CodeAuthFailed
 	// CodeTokenInvalid means Youdu rejected the session token. The client
 	// automatically re-authenticates.

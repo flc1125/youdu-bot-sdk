@@ -81,8 +81,7 @@ func (c *Client) connect(ctx context.Context, prev identity, h Handlers) (*conn,
 		_ = ws.CloseNow()
 		return nil, nil, err
 	}
-	connCtx, cancel := context.WithCancelCause(ctx)
-	return &conn{identity: id, ws: ws, ctx: connCtx, cancel: cancel}, early, nil
+	return &conn{identity: id, ws: ws}, early, nil
 }
 
 // authenticate sends subscribe or reconnect and waits for the ACK. Callbacks that arrive earlier are held back,

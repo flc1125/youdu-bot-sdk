@@ -50,6 +50,7 @@ func TestNewConfig(t *testing.T) {
 	assert.Equal(t, 30*time.Second, cfg.heartbeat)
 	assert.Equal(t, 15*time.Second, cfg.pongTimeout)
 	assert.Equal(t, 5*time.Second, cfg.ackTimeout)
+	assert.Zero(t, cfg.startupTimeout)
 	assert.Equal(t, 16, cfg.maxConcurrency)
 	assert.Equal(t, 256, cfg.queueSize)
 	assert.NotNil(t, cfg.logger)
@@ -58,6 +59,7 @@ func TestNewConfig(t *testing.T) {
 	cfg, err = newConfig("youdu.example.com", "bot", "secret", []Option{
 		WithHeartbeat(time.Second, 2*time.Second),
 		WithAckTimeout(3 * time.Second),
+		WithStartupTimeout(45 * time.Second),
 		WithMaxConcurrency(4),
 		WithQueueSize(8),
 		WithLogger(nil),
@@ -67,6 +69,7 @@ func TestNewConfig(t *testing.T) {
 	assert.Equal(t, time.Second, cfg.heartbeat)
 	assert.Equal(t, 2*time.Second, cfg.pongTimeout)
 	assert.Equal(t, 3*time.Second, cfg.ackTimeout)
+	assert.Equal(t, 45*time.Second, cfg.startupTimeout)
 	assert.Equal(t, 4, cfg.maxConcurrency)
 	assert.Equal(t, 8, cfg.queueSize)
 	assert.NotNil(t, cfg.logger)
@@ -85,6 +88,7 @@ func TestNewConfig(t *testing.T) {
 		{"bot", "secret", []Option{WithMaxConcurrency(-1)}},
 		{"bot", "secret", []Option{WithHeartbeat(time.Second, 0)}},
 		{"bot", "secret", []Option{WithAckTimeout(-time.Second)}},
+		{"bot", "secret", []Option{WithStartupTimeout(-time.Second)}},
 	} {
 		_, err := newConfig("youdu.example.com", tc.botID, tc.secret, tc.opts)
 		assert.Error(t, err, tc)

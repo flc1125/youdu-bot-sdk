@@ -155,6 +155,8 @@ err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complet
 
 Use `SingleChat(userID)` for a single chat and `GroupChat(chatID)` for a group chat. Always specify the chat type so that a group ID cannot be interpreted as a user ID.
 
+Outgoing text must be valid UTF-8 and contain at least one non-whitespace character. Invalid text fails before any part is sent.
+
 While no connection is ready, `Send`, `Reply`, `Upload` and `Download` wait for the connection to recover until `ctx` is done.
 
 ### Delivery results and expired replies
@@ -223,6 +225,8 @@ if err != nil {
 }
 err = client.Send(ctx, youdubot.SingleChat(userID), media)
 ```
+
+`Upload` streams files whose remaining length it can determine using `Len` or `io.Seeker`. If seeking fails to restore the original position, the upload stops before making an HTTP request. For inputs of unknown length, the SDK buffers the file in memory. Use `WithUploadBufferLimit(8 << 20)` to cap each such file at 8 MiB. The SDK reads up to one extra byte to detect overflow and rejects the entire file if it exceeds the limit.
 
 The `Media` returned by `Upload` can be passed directly to `Send` or `Reply`. To download a received attachment:
 
@@ -349,8 +353,9 @@ client, err := youdubot.New("10.0.0.8", botID, secret,
 | `WithAckTimeout` | 5s | Time limit for each send, from the write until the ACK arrives. |
 | `WithMaxConcurrency` | 16 | Maximum number of handlers running at once. |
 | `WithQueueSize` | 256 | Maximum number of received messages not yet handled. New messages beyond the limit are dropped. |
+| `WithUploadBufferLimit` | 0 (unlimited) | Maximum file size in bytes for uploads of unknown length. Known-length uploads stream directly. |
 
-Durations and limits must be positive; `New` returns an error otherwise.
+The upload buffer limit must be nonnegative. Other durations and limits must be positive. `New` rejects invalid values and nil options.
 
 <a name="delivery-semantics-and-errors"></a>
 

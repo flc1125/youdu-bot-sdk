@@ -152,7 +152,7 @@ func (c *Client) respond(ctx context.Context, m *Message, body wire.Outbound) (D
 }
 
 func outbound(content Content) (wire.Outbound, error) {
-	if content == nil {
+	if nilArgument(content) {
 		return wire.Outbound{}, errors.New("youdubot: content is nil")
 	}
 	return content.outbound()

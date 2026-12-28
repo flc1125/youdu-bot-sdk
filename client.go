@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"sync"
 	"time"
 
@@ -13,6 +14,15 @@ import (
 )
 
 const connectTimeout = 30 * time.Second
+
+// An interface can hold a nil pointer or function even when the interface itself is non-nil.
+func nilArgument(arg any) bool {
+	if arg == nil {
+		return true
+	}
+	v := reflect.ValueOf(arg)
+	return (v.Kind() == reflect.Pointer || v.Kind() == reflect.Func) && v.IsNil()
+}
 
 // Client maintains the connection for one Youdu digital employee.
 // It handles authentication, heartbeats, reconnects, and acknowledgments.
@@ -114,7 +124,7 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 // [CodeAuthFailed]. During shutdown, Run cancels the callback context and
 // waits for active callbacks to return. A second start returns [ErrAlreadyStarted].
 func (c *Client) Run(ctx context.Context, h Handler) (runErr error) {
-	if h == nil {
+	if nilArgument(h) {
 		return errors.New("youdubot: Run requires a Handler")
 	}
 	c.mu.Lock()

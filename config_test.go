@@ -79,6 +79,8 @@ func TestNewConfig(t *testing.T) {
 	}{
 		{"", "secret", nil},
 		{"bot", " ", nil},
+		{"bot", "secret", []Option{WithQueueSize(8), nil}},
+		{"bot", "secret", []Option{WithUploadBufferLimit(-1)}},
 		{"bot", "secret", []Option{WithQueueSize(0)}},
 		{"bot", "secret", []Option{WithMaxConcurrency(-1)}},
 		{"bot", "secret", []Option{WithHeartbeat(time.Second, 0)}},

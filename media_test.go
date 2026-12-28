@@ -29,6 +29,11 @@ func TestMediaValidatesArgumentsBeforeWaitingForConnection(t *testing.T) {
 	require.ErrorContains(t, err, "unknown media kind")
 	_, err = client.Upload(ctx, youdubot.MediaFile, "", strings.NewReader("content"))
 	require.ErrorContains(t, err, "media name is required")
+	for _, r := range []io.Reader{nil, (*bytes.Buffer)(nil), uploadReaderFunc(nil)} {
+		media, err := client.Upload(ctx, youdubot.MediaFile, "file.txt", r)
+		assert.ErrorContains(t, err, "reader", "%T", r)
+		assert.Zero(t, media)
+	}
 	_, err = client.Download(ctx, youdubot.Media{})
 	require.ErrorContains(t, err, "media ID is required")
 }
@@ -132,6 +137,64 @@ func TestUploadDeterminesMultipartLength(t *testing.T) {
 	}
 }
 
+func TestUploadBufferLimit(t *testing.T) {
+	t.Parallel()
+
+	uploads := make(chan string, 3)
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok {
+			s.drain()
+		}
+	}, func(w http.ResponseWriter, r *http.Request) {
+		file, _, err := r.FormFile("file")
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer func() { assert.NoError(t, file.Close()) }()
+		data, err := io.ReadAll(file)
+		assert.NoError(t, err)
+		uploads <- string(data)
+		_, _ = io.WriteString(w, `{"mediaId":"file-1"}`)
+	})
+	h := start(t, server, newRecorder(), youdubot.WithUploadBufferLimit(3))
+
+	r := strings.NewReader("abcdef")
+	media, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", uploadReaderFunc(r.Read))
+	require.ErrorContains(t, err, "buffer limit")
+	assert.Zero(t, media)
+	assert.Empty(t, uploads)
+	assert.Equal(t, 2, r.Len(), "read at most one byte beyond the limit")
+
+	// An unknown length at the limit fits. Larger known lengths can stream.
+	_, err = h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", uploadReaderFunc(strings.NewReader("abc").Read))
+	require.NoError(t, err)
+	assert.Equal(t, "abc", receive(t, h.ctx, uploads))
+	_, err = h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", strings.NewReader("abcdef"))
+	require.NoError(t, err)
+	assert.Equal(t, "abcdef", receive(t, h.ctx, uploads))
+}
+
+func TestUploadFailsWhenReaderPositionCannotBeRestored(t *testing.T) {
+	t.Parallel()
+
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok {
+			s.drain()
+		}
+	}, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("upload sent after losing the original reader position")
+		_, _ = io.WriteString(w, `{"mediaId":"unexpected"}`)
+	})
+	h := start(t, server, newRecorder())
+
+	r := failingSeekReader{strings.NewReader("hello"), io.SeekStart}
+	media, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", r)
+	require.ErrorIs(t, err, errTestSeek)
+	assert.Zero(t, media)
+}
+
+var errTestSeek = errors.New("test reader cannot seek from that origin")
+
 type failingSeekReader struct {
 	io.ReadSeeker
 	whence int
@@ -139,7 +202,7 @@ type failingSeekReader struct {
 
 func (r failingSeekReader) Seek(offset int64, whence int) (int64, error) {
 	if whence == r.whence {
-		return 0, errors.New("test reader cannot seek from that origin")
+		return 0, errTestSeek
 	}
 	return r.ReadSeeker.Seek(offset, whence)
 }

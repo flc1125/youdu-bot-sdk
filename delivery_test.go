@@ -13,6 +13,40 @@ import (
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
+func TestInvalidMessageContent(t *testing.T) {
+	t.Parallel()
+
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("cb", textMessage) {
+			s.confirmBarrier()
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec)
+	m := receive(t, h.ctx, rec.messages)
+
+	for _, tc := range []struct {
+		name    string
+		content youdubot.Content
+		want    string
+	}{
+		{"invalid UTF-8", youdubot.Text("ok\xff"), "invalid UTF-8"},
+		{"nil text", (*youdubot.Text)(nil), "content is nil"},
+		{"nil media", (*youdubot.Media)(nil), "content is nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent, err := h.client.SendWithResult(h.ctx, m.Chat, tc.content)
+			require.ErrorContains(t, err, tc.want)
+			assert.Zero(t, sent)
+			reply, err := h.client.ReplyWithFallback(h.ctx, m, tc.content)
+			require.ErrorContains(t, err, tc.want)
+			assert.Zero(t, reply)
+		})
+	}
+	valid := youdubot.Text("valid \uFFFD")
+	require.NoError(t, h.client.Send(h.ctx, youdubot.SingleChat("barrier"), &valid))
+}
+
 func TestDeliveryResult(t *testing.T) {
 	t.Parallel()
 	t.Run("acknowledged", testAcknowledged)

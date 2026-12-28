@@ -17,11 +17,15 @@ const DefaultTextLimit = 4000
 // Zero selects [DefaultTextLimit]. It preserves whitespace and rune boundaries.
 // A negative limit, invalid UTF-8 or a rune too large for one part returns an error.
 func SplitText(text string, limit int) ([]string, error) {
+	if !utf8.ValidString(text) {
+		return nil, errInvalidUTF8
+	}
+	return splitValidText(text, limit)
+}
+
+func splitValidText(text string, limit int) ([]string, error) {
 	if limit < 0 {
 		return nil, errors.New("youdubot: negative text limit")
-	}
-	if !utf8.ValidString(text) {
-		return nil, errors.New("youdubot: invalid UTF-8 text")
 	}
 	limit = cmp.Or(limit, DefaultTextLimit)
 	var parts []string
@@ -106,7 +110,7 @@ func (c *Client) sendParts(ctx context.Context, to Chat, m *Message, text string
 	if err != nil {
 		return progress, err
 	}
-	parts, err := SplitText(text, limit)
+	parts, err := splitValidText(text, limit)
 	if err != nil {
 		return progress, err
 	}

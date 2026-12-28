@@ -81,57 +81,47 @@ type Reconnect struct {
 
 // Auth is the body of an authentication ACK.
 type Auth struct {
-	Token string `json:"token"`
-	GID   ID     `json:"gid"`
+	Token    string     `json:"token"`
+	GID      ID         `json:"gid"`
+	OwnerGID OptionalID `json:"ownerGid"`
 }
 
 // Message is the body of a [CmdMessage] callback.
 type Message struct {
-	MsgID      ID     `json:"msgId"`
-	ChatID     ID     `json:"chatId"`
-	ChatType   string `json:"chatType"`
-	MsgType    string `json:"msgType"`
-	CreateTime Int    `json:"createTime"`
+	MsgUID     OptionalID      `json:"msgUid"`
+	MsgID      ID              `json:"msgId"`
+	ChatID     ID              `json:"chatId"`
+	ChatType   json.RawMessage `json:"chatType"`
+	MsgType    ID              `json:"msgType"`
+	CreateTime Int             `json:"createTime"`
 	From       struct {
 		UserID  ID     `json:"userId"`
 		Account string `json:"account"`
 		Name    string `json:"name"`
 	} `json:"from"`
-	Text  *Text   `json:"text"`
-	Image *Media  `json:"image"`
-	File  *Media  `json:"file"`
-	Audio *Media  `json:"audio"`
-	Video *Media  `json:"video"`
-	Media []Media `json:"media"`
+	Text  *Text           `json:"text"`
+	Image json.RawMessage `json:"image"`
+	File  json.RawMessage `json:"file"`
+	Audio json.RawMessage `json:"audio"`
+	Video json.RawMessage `json:"video"`
+	Media Nodes           `json:"media"`
 	Raw   struct {
-		Decoded struct {
-			AtUser []json.RawMessage `json:"atUser"`
-		} `json:"decoded"`
+		Decoded Decoded         `json:"decoded"`
+		Push    json.RawMessage `json:"push"`
 	} `json:"raw"`
-}
-
-// Mentions reports whether the native @ list contains id. Entries that fail to decode do not match.
-func (m *Message) Mentions(id ID) bool {
-	if id == "" {
-		return false
-	}
-	for _, raw := range m.Raw.Decoded.AtUser {
-		var user ID
-		if json.Unmarshal(raw, &user) == nil && user == id {
-			return true
-		}
-	}
-	return false
 }
 
 // Event is the body of a [CmdEvent] callback. It accepts camel-case and
 // snake-case field names.
 type Event struct {
-	EventType      string     `json:"eventType"`
-	EventTypeSnake string     `json:"event_type"`
-	SessionID      ID         `json:"sessionId"`
-	SessionIDSnake ID         `json:"session_id"`
-	Data           *EventData `json:"data"`
+	Version         Int        `json:"version"`
+	CreateTime      Int        `json:"createTime"`
+	CreateTimeSnake Int        `json:"create_time"`
+	EventType       string     `json:"eventType"`
+	EventTypeSnake  string     `json:"event_type"`
+	SessionID       ID         `json:"sessionId"`
+	SessionIDSnake  ID         `json:"session_id"`
+	Data            *EventData `json:"data"`
 }
 
 // EventData is the session snapshot carried by a session event.

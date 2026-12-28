@@ -1,0 +1,62 @@
+{
+  "msgId": "fixture-msg-0",
+  "chatId": "fixture-single-0",
+  "chatType": "single",
+  "from": {
+    "account": "dave",
+    "userId": "1004",
+    "name": "Dave"
+  },
+  "createTime": 1760000002000,
+  "msgType": "text",
+  "text": {
+    "content": "看这张图和文件"
+  },
+  "media": [
+    {
+      "mediaId": "media-fixture-image",
+      "name": "图.png"
+    },
+    {
+      "mediaId": "media-fixture-file",
+      "name": "方案.txt"
+    }
+  ],
+  "image": {
+    "mediaId": "media-fixture-image",
+    "name": "图.png"
+  },
+  "file": {
+    "mediaId": "media-fixture-file",
+    "name": "方案.txt",
+    "size": 12
+  },
+  "raw": {
+    "decoded": {
+      "msgType": 0,
+      "text": [
+        {
+          "txt": "看这张图和文件"
+        },
+        {
+          "img": {
+            "id": "media-fixture-image",
+            "name": "图.png"
+          }
+        },
+        {
+          "file": {
+            "id": "media-fixture-file",
+            "name": "方案.txt",
+            "size": 12
+          }
+        },
+        {
+          "atList": [
+            "Alice"
+          ]
+        }
+      ]
+    }
+  }
+}

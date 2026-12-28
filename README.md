@@ -16,6 +16,7 @@
 A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 
 - Receive single and group chat messages over a long-lived WebSocket connection, with native `@` mention detection in groups
+- Read quoted replies, merged chat records, mixed attachments and revocation notices
 - Reply to messages, and send text and media to single or group chats
 - Upload and download images, files, voice messages and videos
 - Receive session events, such as the bot joining a group or a group being renamed
@@ -64,8 +65,8 @@ func main() {
 	}
 
 	err = client.Run(ctx, youdubot.HandlerFunc(func(ctx context.Context, m *youdubot.Message) {
-		if m.Chat.Type == youdubot.ChatGroup && !m.Mentioned {
-			return // in groups, only respond when the bot is @-mentioned
+		if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
+			return // only respond to direct chats and explicit group mentions
 		}
 		if err := client.Reply(ctx, m, youdubot.Text("Got it")); err != nil {
 			slog.WarnContext(ctx, "reply failed", "error", err)
@@ -96,15 +97,53 @@ The main fields of `Message`:
 
 | Field | Description |
 | --- | --- |
-| `Type` | Message type, such as `MessageText`, `MessageImage` or `MessageFile`. Unknown types are kept as is. |
-| `Chat` | The chat the message belongs to. It can be used directly as the target of a reply or send. |
+| `ID`, `UID` | The callback's `msgId` and optional `msgUid`. See [deduplication](#delivery-semantics-and-errors). |
+| `Type` | Message type, such as `MessageText`, `MessageImage` or `MessageRevoke`. Unrecognized types are preserved in lowercase. |
+| `Chat` | The source conversation. `Send` accepts single and group chats. |
 | `Sender` | The sender's user ID, account and name. |
-| `Text` | Text content. |
-| `Media` | Attachments, which can be downloaded with `client.Download`. |
-| `Mentioned` | Whether a group message mentions the bot with a native `@`. |
-| `Raw` | The original callback JSON, for structures the SDK does not model yet, such as quotes and merged forwards. |
+| `Time` | Message creation time, or the zero time if unavailable. |
+| `Text` | Current message text. When reading inline elements, the SDK joins text and native emoji codes in order. |
+| `Media` | Attachments on the current message. Use `client.Download` to fetch one. |
+| `Quote` | Original message in a quoted reply, or `nil`. |
+| `Merged` | Forwarded conversation with its title and ordered entries, or `nil`. |
+| `Mentioned` | Whether a group message directly mentions the bot. Requires the bot's user ID. |
+| `MentionedUserIDs`, `MentionedAll` | Distinct user IDs in first-mention order and a separate flag for `@all`. An `@all` alone leaves `Mentioned` false. |
+| `Raw` | Original callback body, including unmodeled fields and any residual content in a revocation notice. |
 
 `Run` returns when `ctx` is canceled or the server rejects the credentials, after waiting for all handlers to return. Each `Client` can run only once.
+
+### Quoted replies and forwarded conversations
+
+Check `Quote` and `Merged` directly. The outer message type can still be `text` or `raw`.
+
+```go
+if q := m.Quote; q != nil {
+	fmt.Println("Original", q.Sender.Name, q.Text)
+	fmt.Println("Reply", m.Sender.Name, m.Text)
+}
+if record := m.Merged; record != nil {
+	fmt.Println(record.Title)
+	for _, item := range record.Items {
+		if item.Invalid {
+			continue
+		}
+		fmt.Println(item.Sender.Name, item.Text, item.Attachments)
+	}
+	if record.Truncated {
+		fmt.Println("Some forwarded content exceeded the decoding limits")
+	}
+}
+```
+
+For quoted replies, `Text` prefers the current inline text and falls back to `text.content`. `Quote` carries the original ID, chat ID, sender, time, text and media when supplied. Reading a quote does not change how `Reply` sends messages.
+
+Each forwarded entry has its own sender, time, text and attachment summaries. It may also contain a quote or a nested conversation. Summaries do not guarantee download access. A malformed Base64 or UTF-8 JSON entry keeps its position with `Invalid` set. The SDK limits a record to 100 entries and 256 KiB of decoded content across all levels, with at most three levels including the outer record. `Truncated` indicates omitted content anywhere in the record.
+
+### Upgrading existing handlers
+
+- **Revocations** arrive as `MessageRevoke`, including native codes 20 and 31. Skip these notices before responding. Text, media, quotes, forwarded records and mentions are cleared. The original `Raw` may still contain revoked content. Avoid logging it.
+- **Routing** preserves explicitly unknown chat types. Passing one to `Send` fails locally. Older callbacks that omit `chatType` still default to a single chat.
+- **Attachments** use the first source with valid media IDs in this order — the media list, named media nodes, then inline elements. Matching IDs fill missing metadata. Duplicate IDs appear once and different files may share a name. No media is downloaded during parsing.
 
 ### Sending messages
 
@@ -144,7 +183,7 @@ defer body.Close()
 
 ### Session events
 
-If the handler also implements `EventHandler`, it receives session events too, ordered together with the messages of the same chat:
+If the handler also implements `EventHandler`, it receives session events in arrival order alongside messages from the same chat. When caching titles, compare `Event.Version` within the same chat to detect stale updates. Use `Event.Time` when no version is available. Missing fields have their zero values.
 
 ```go
 type bot struct{ client *youdubot.Client }
@@ -160,7 +199,9 @@ func (b *bot) HandleEvent(ctx context.Context, e *youdubot.Event) {
 
 ### Connection state
 
-`WaitReady` waits for the first authentication to complete. Call it at startup to catch address, credential or certificate problems early. `Status` returns a snapshot of the current state: whether the client is ready, the bot's user ID, the most recent connection error, and the number of messages dropped because of backlog.
+`WaitReady` waits for the first authentication to complete. Call it at startup to catch address, credential or certificate problems early. `Status` reports readiness, the bot's user ID, its current owner's user ID, the most recent connection error and the number of callbacks dropped due to backlog.
+
+`Status().OwnerGID` comes from the current authentication. It is empty while disconnected or when the server omits the owner or returns zero. Require a nonempty owner ID before comparing it to `m.Sender.UserID` for owner-only actions.
 
 ```go
 if err := client.WaitReady(ctx); err != nil {
@@ -203,7 +244,7 @@ Durations and limits must be positive; `New` returns an error otherwise.
 - **Multiple replies to one message** are sent one at a time in call order, and can be made from multiple goroutines. If a reply's ACK is still outstanding when the next reply starts, the SDK reconnects before sending it.
 - **Reconnects**: messages received before a reconnect can still be replied to afterwards.
 - **Backlog and drops**: when the backlog exceeds the queue size set by `WithQueueSize`, new messages are dropped and counted in `Status().Dropped`. Backlog never delays heartbeats or ACKs.
-- **Deduplication**: inbound delivery is best effort; deduplicate by `Message.ID` if needed.
+- **Deduplication** is up to the application. Redeliveries reach the handler. Prefer `Message.UID`, then fall back to `Message.ID`. Skip empty and `"0"` keys. Scope keys to the bot and chat, and bound the retention window. See the [batch example](metadata_test.go).
 
 | Error | Meaning and handling |
 | --- | --- |

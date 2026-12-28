@@ -1,5 +1,6 @@
 .env
 .env.*
+/.docs/
 .idea/
 /coverage.out
 *.key

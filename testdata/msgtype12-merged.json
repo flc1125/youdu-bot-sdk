@@ -1,0 +1,34 @@
+{
+  "msgId": "fixture-msg-12",
+  "chatId": "fixture-group-12",
+  "chatType": "group",
+  "from": {
+    "account": "carol",
+    "userId": "1003",
+    "name": "Carol"
+  },
+  "createTime": 1760000001000,
+  "msgType": "raw",
+  "raw": {
+    "decoded": {
+      "msgType": 12,
+      "title": "方案讨论",
+      "list": [
+        {
+          "content": "eyJtc2dUeXBlIjowLCJ0ZXh0IjpbeyJ0eHQiOiLnrKzkuIDmnaHvvJrlhYjlgZrnvJPlrZgifV19",
+          "sendTime": 1759999990000,
+          "sender": "1002",
+          "senderName": "Bob",
+          "sessType": 2
+        },
+        {
+          "content": "eyJtc2dUeXBlIjozLCJmaWxlIjp7ImlkIjoibWVkaWEtZml4dHVyZS1maWxlIiwibmFtZSI6IuaWueahiC50eHQiLCJzaXplIjoxMn19",
+          "sendTime": 1759999995000,
+          "sender": "1002",
+          "senderName": "Bob",
+          "sessType": 2
+        }
+      ]
+    }
+  }
+}

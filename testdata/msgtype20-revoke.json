@@ -1,0 +1,25 @@
+{
+  "msgId": "fixture-msg-20",
+  "chatId": "fixture-group-20",
+  "chatType": "group",
+  "from": {
+    "account": "erin",
+    "userId": "1005",
+    "name": "Erin"
+  },
+  "createTime": 1760000003000,
+  "msgType": "revoke",
+  "raw": {
+    "decoded": {
+      "msgType": 20,
+      "adminRevoke": false,
+      "isMyselfAdmin": false,
+      "revokeTime": 1760000003000,
+      "text": [
+        {
+          "txt": "这条原消息可能被保留，也不可靠"
+        }
+      ]
+    }
+  }
+}

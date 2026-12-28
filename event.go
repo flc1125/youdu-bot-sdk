@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
@@ -32,6 +33,10 @@ type Event struct {
 	// Title is the session title. If the callback omits the new title, it can
 	// contain the previous title.
 	Title string
+	// Version is the server's session revision, or zero if unavailable.
+	Version int64
+	// Time is the event creation time, or zero if unavailable.
+	Time time.Time
 	// Raw is the original callback body as JSON.
 	Raw json.RawMessage
 }
@@ -42,13 +47,20 @@ func parseEvent(f wire.Frame) (*Event, error) {
 		return nil, fmt.Errorf("youdubot: decode event callback: %w", err)
 	}
 	e := &Event{
-		Type: normalizeEventType(cmp.Or(body.EventType, body.EventTypeSnake)),
-		Chat: Chat{ID: string(cmp.Or(body.SessionID, body.SessionIDSnake)), Type: ChatSingle},
-		Raw:  f.Body,
+		Version: int64(body.Version),
+		Time:    fromMillis(cmp.Or(body.CreateTime, body.CreateTimeSnake)),
+		Type:    normalizeEventType(cmp.Or(body.EventType, body.EventTypeSnake)),
+		Chat:    Chat{ID: string(cmp.Or(body.SessionID, body.SessionIDSnake)), Type: ChatSingle},
+		Raw:     f.Body,
 	}
 	if data := body.Data; data != nil {
-		if strings.EqualFold(data.Type, string(ChatGroup)) {
+		switch strings.ToLower(data.Type) {
+		case "group":
 			e.Chat.Type = ChatGroup
+		case "single", "direct", "":
+			e.Chat.Type = ChatSingle
+		default:
+			e.Chat.Type = ChatType(data.Type)
 		}
 		e.Title = data.Title
 		if old := cmp.Or(data.OldSession, data.OldSessionSnake); e.Title == "" && old != nil {

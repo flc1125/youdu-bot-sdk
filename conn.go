@@ -125,6 +125,10 @@ func parseAuth(cmd string, f wire.Frame, prev identity) (identity, error) {
 	}
 	// A reconnect ACK may omit token and gid; keep the values from the previous authentication.
 	id := identity{token: cmp.Or(auth.Token, prev.token), gid: cmp.Or(auth.GID, prev.gid)}
+	// Owner privileges must come from this ACK, even on reconnect.
+	if auth.OwnerGID != "0" {
+		id.ownerGID = string(auth.OwnerGID)
+	}
 	if id.token == "" {
 		return identity{}, fmt.Errorf("youdubot: %s ACK has no token", cmd)
 	}

@@ -1,9 +1,11 @@
 package youdubot
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,13 +74,31 @@ const (
 	MessageAudio MessageType = "audio"
 	// MessageVideo identifies a video message.
 	MessageVideo MessageType = "video"
+	// MessageRevoke identifies a revocation notice. Only Raw may contain stale content.
+	MessageRevoke MessageType = "revoke"
 )
+
+// Quote describes a message referenced by the current sender.
+type Quote struct {
+	// ID and ChatID identify the original message and its conversation.
+	ID, ChatID string
+	// Sender is the author of the original message.
+	Sender Sender
+	// Time is the original creation time, or zero if unknown.
+	Time time.Time
+	// Text is the quoted text, including native emoji codes.
+	Text string
+	// Media contains only attachments in the quoted content.
+	Media []Media
+}
 
 // Message is an incoming message delivered to [Handler.HandleMessage].
 // Pass the received Message to [Client.Reply] to reply to it.
 type Message struct {
 	// ID is the message identifier supplied by Youdu.
 	ID string
+	// UID is Youdu's msgUid, if available. It can help identify redeliveries.
+	UID string
 	// Type identifies the message kind.
 	Type MessageType
 	// Chat is the conversation that received the message.
@@ -89,6 +109,14 @@ type Message struct {
 	Text string
 	// Media lists attachments available through [Client.Download].
 	Media []Media
+	// Quote holds the original message, if supplied in a quoted reply.
+	Quote *Quote
+	// Merged holds a forwarded conversation when one is present.
+	Merged *MergedMessage
+	// MentionedUserIDs lists distinct users directly mentioned in this group message.
+	MentionedUserIDs []string
+	// MentionedAll reports whether the group message addresses everyone.
+	MentionedAll bool
 	// Mentioned reports whether a group message's native @ list includes the bot.
 	// It is false when the server has not returned the bot's user ID.
 	Mentioned bool
@@ -108,34 +136,50 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
 	if err := json.Unmarshal(f.Body, &body); err != nil {
 		return nil, fmt.Errorf("youdubot: decode message callback: %w", err)
 	}
-	chat := Chat{ID: string(body.ChatID), Type: ChatSingle}
-	if body.ChatType == string(ChatGroup) {
-		chat.Type = ChatGroup
+	chat := Chat{ID: string(body.ChatID)}
+	// Legacy callbacks can omit the type. Never guess a destination for an
+	// explicitly provided, unrecognized chat type.
+	if len(body.ChatType) == 0 {
+		chat.Type = ChatSingle
+	} else if err := json.Unmarshal(body.ChatType, &chat.Type); err != nil {
+		chat.Type = ""
 	}
 	if chat.ID == "" && chat.Type == ChatSingle {
 		chat.ID = string(body.From.UserID)
 	}
+	pushed := body.Pushed()
 	m := &Message{
 		ID:   string(body.MsgID),
+		UID:  string(cmp.Or(body.MsgUID, pushed.MsgUID)),
 		Chat: chat,
 		Sender: Sender{
 			UserID:  string(body.From.UserID),
 			Account: body.From.Account,
 			Name:    body.From.Name,
 		},
-		Media:     inboundMedia(&body),
-		Mentioned: chat.Type == ChatGroup && body.Mentions(botGID),
-		Raw:       f.Body,
-		reqID:     f.Headers.ReqID,
-		replying:  make(chan struct{}, 1),
+		Time:     fromMillis(body.CreateTime),
+		Raw:      f.Body,
+		reqID:    f.Headers.ReqID,
+		replying: make(chan struct{}, 1),
 	}
-	if body.Text != nil {
-		m.Text = body.Text.Content
+	decoded := &body.Raw.Decoded
+	if wire.IsRevoke(body.MsgType) || wire.IsRevoke(decoded.MsgType) || wire.IsRevoke(pushed.MsgType) {
+		m.Type = MessageRevoke
+		return m, nil
 	}
-	if body.CreateTime > 0 {
-		m.Time = time.UnixMilli(int64(body.CreateTime))
+	if chat.Type == ChatGroup {
+		m.MentionedUserIDs, m.MentionedAll = decoded.Mentions()
+		m.Mentioned = slices.Contains(m.MentionedUserIDs, string(botGID))
 	}
-	m.Type = MessageType(strings.ToLower(body.MsgType))
+	switch decoded.MsgType {
+	case "10":
+		m.Quote = parseQuote(decoded.Reference)
+	case "12":
+		var budget mergeBudget
+		m.Merged = budget.parse(decoded, 1)
+	}
+	m.Text, m.Media = inboundContent(&body, m.Quote)
+	m.Type = MessageType(strings.ToLower(string(body.MsgType)))
 	if m.Type == "" {
 		switch {
 		case m.Text != "":
@@ -147,31 +191,9 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
 	return m, nil
 }
 
-// inboundMedia accepts both callback formats: a media list, or a single node named after its kind.
-func inboundMedia(body *wire.Message) []Media {
-	fallback := MediaKind(strings.ToLower(body.MsgType))
-	var media []Media
-	for _, node := range body.Media {
-		kind := MediaKind(strings.ToLower(node.Kind))
-		if kind == "" {
-			kind = fallback
-		}
-		if node.MediaID != "" {
-			media = append(media, mediaFromWire(node, kind))
-		}
+func fromMillis(ms wire.Int) time.Time {
+	if ms <= 0 {
+		return time.Time{}
 	}
-	if len(media) > 0 {
-		return media
-	}
-	for _, named := range []struct {
-		kind MediaKind
-		node *wire.Media
-	}{
-		{MediaImage, body.Image}, {MediaFile, body.File}, {MediaAudio, body.Audio}, {MediaVideo, body.Video},
-	} {
-		if named.node != nil && named.node.MediaID != "" {
-			media = append(media, mediaFromWire(*named.node, named.kind))
-		}
-	}
-	return media
+	return time.UnixMilli(int64(ms))
 }

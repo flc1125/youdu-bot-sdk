@@ -184,8 +184,10 @@ func TestUnknownChatType(t *testing.T) {
 	m := receive(t, h.ctx, rec.messages).Message
 	require.Equal(t, youdubot.ChatType("channel"), m.Chat.Type)
 	assert.Equal(t, youdubot.MessageType("sticker"), m.Type)
-	require.ErrorContains(t, h.client.Send(h.ctx, m.Chat, youdubot.Text("skip")), "chat type")
-	require.NoError(t, h.client.Send(h.ctx, youdubot.GroupChat("known"), youdubot.Text("ok")))
+	_, err := h.client.Send(h.ctx, m.Chat, youdubot.Text("skip"))
+	require.ErrorContains(t, err, "chat type")
+	_, err = h.client.Send(h.ctx, youdubot.GroupChat("known"), youdubot.Text("ok"))
+	require.NoError(t, err)
 	m = replayMessage(t, `{"from":{"userId":"42"},"text":{"content":"legacy"}}`)
 	assert.Equal(t, youdubot.SingleChat("42"), m.Chat)
 	m = replayMessage(t, `{"chatType":"","chatId":"42"}`)

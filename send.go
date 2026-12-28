@@ -13,13 +13,17 @@ import (
 type DeliveryResult struct {
 	// Command is send_msg or respond_msg.
 	Command string
-	// RequestID correlates the ACK. Replies reuse the callback request ID.
+	// RequestID correlates the ACK. Replies reuse the callback request ID,
+	// so this value is unsuitable as a global idempotency key.
 	RequestID string
 	// AckCode is nil without an ACK, zero on success and nonzero on rejection.
 	AckCode *int
 	// MessageID and MessageUID are set only when the server supplies them
 	// in a successful ACK. Either can be empty.
 	MessageID, MessageUID string
+	// FallbackAttempted reports whether [Incoming.Reply] attempted a direct
+	// send after a rejection. It remains true even if that send failed.
+	FallbackAttempted bool
 }
 
 func (r DeliveryResult) acknowledged(f wire.Frame) (DeliveryResult, error) {
@@ -35,19 +39,13 @@ func (r DeliveryResult) acknowledged(f wire.Frame) (DeliveryResult, error) {
 	return r, nil
 }
 
-// Send sends content to a chat and returns nil when the server acknowledges it.
+// Send sends one message to a chat and returns its request and acknowledgment
+// details. It never splits or retries the message automatically.
 //
 // Send waits for an authenticated connection until ctx is done or
 // [Client.Run] stops. If Send returns [ErrDeliveryUnknown], the message may
-// have been delivered. Consider the impact of a duplicate before resending.
-func (c *Client) Send(ctx context.Context, to Chat, content Content) error {
-	_, err := c.SendWithResult(ctx, to, content)
-	return err
-}
-
-// SendWithResult sends one message like [Client.Send] and returns the request
-// and acknowledgment details, including the request ID on an unknown outcome.
-func (c *Client) SendWithResult(ctx context.Context, to Chat, content Content) (DeliveryResult, error) {
+// have been delivered. The result retains the request ID in that case.
+func (c *Client) Send(ctx context.Context, to Chat, content Content) (DeliveryResult, error) {
 	if err := to.validate(); err != nil {
 		return DeliveryResult{}, err
 	}

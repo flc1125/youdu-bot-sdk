@@ -39,28 +39,38 @@ func (in *Incoming) hasReplyChat() bool {
 	return chat == in.Message.Chat && chat.validate() == nil && chat.ID != "0" && strings.TrimSpace(chat.ID) == chat.ID
 }
 
-// Reply replies once and returns the request and acknowledgment details.
-// It never sends a follow-up on failure. As with [Client.Send], an
-// [ErrDeliveryUnknown] outcome means the message may have been delivered.
+// ReplyOption configures one call to [Incoming.Reply].
+type ReplyOption func(*replyOptions)
+
+type replyOptions struct {
+	fallback bool
+}
+
+// WithFallback allows one direct send after an explicit [CodeContextMissing]
+// rejection. The callback must supply an explicit, unchanged chat ID and type.
+// Timeouts, disconnects and other rejections never trigger a direct send.
+func WithFallback() ReplyOption {
+	return func(o *replyOptions) { o.fallback = true }
+}
+
+// Reply replies to the callback and returns the last attempt's request and
+// acknowledgment details. By default it makes one attempt. [WithFallback]
+// allows one follow-up send. If both fail, a [*FallbackError] holds both
+// errors. An [ErrDeliveryUnknown] outcome means delivery is possible.
 //
 // Concurrent replies to one callback are serialized. If a previous reply
 // still has an outstanding acknowledgment, the client reconnects before
 // sending. A missing callback or request ID returns [ErrNotReplyable].
-func (in *Incoming) Reply(ctx context.Context, content Content) (DeliveryResult, error) {
-	return in.reply(ctx, content, false)
-}
-
-// ReplyWithFallback replies once. Only an explicit [CodeContextMissing] ACK
-// permits one direct send to the original, unchanged chat. The callback must
-// supply both the chat ID and type. The result describes the last attempt.
-// If both attempts fail, the error is a [*FallbackError].
-func (in *Incoming) ReplyWithFallback(ctx context.Context, content Content) (DeliveryResult, error) {
-	return in.reply(ctx, content, true)
-}
-
-func (in *Incoming) reply(ctx context.Context, content Content, fallback bool) (DeliveryResult, error) {
+func (in *Incoming) Reply(ctx context.Context, content Content, opts ...ReplyOption) (DeliveryResult, error) {
 	if !in.canReply() {
 		return DeliveryResult{}, ErrNotReplyable
+	}
+	var options replyOptions
+	for _, opt := range opts {
+		if opt == nil {
+			return DeliveryResult{}, errors.New("youdubot: reply option is nil")
+		}
+		opt(&options)
 	}
 	body, err := outbound(content)
 	if err != nil {
@@ -72,10 +82,11 @@ func (in *Incoming) reply(ctx context.Context, content Content, fallback bool) (
 	defer in.unlockReply()
 	result, err := in.respond(ctx, body)
 	rejected, ok := err.(*ProtocolError)
-	if !fallback || !ok || rejected.Code != CodeContextMissing || !in.hasReplyChat() || ctx.Err() != nil {
+	if !options.fallback || !ok || rejected.Code != CodeContextMissing || !in.hasReplyChat() || ctx.Err() != nil {
 		return result, err
 	}
 	sent, err := in.client.send(ctx, in.replyChat, body)
+	sent.FallbackAttempted = sent.Command == wire.CmdSend
 	if err != nil {
 		return sent, &FallbackError{Reply: rejected, Send: err}
 	}

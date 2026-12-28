@@ -13,8 +13,8 @@ var (
 	// ErrClosed is wrapped by operations that require a connection after
 	// [Client.Run] stops. The returned error also wraps the reason Run exited.
 	ErrClosed = errors.New("youdubot: client closed")
-	// ErrNotReplyable is returned by [Client.Reply] for a message without a
-	// callback reference.
+	// ErrNotReplyable means the client did not receive the message or the
+	// callback had no request ID.
 	ErrNotReplyable = errors.New("youdubot: message has no reply context")
 	// ErrDeliveryUnknown means the client did not receive an acknowledgment
 	// after attempting a send or reply. The message may have been delivered.

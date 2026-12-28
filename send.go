@@ -73,7 +73,8 @@ func (c *Client) send(ctx context.Context, to Chat, body wire.Outbound) (Deliver
 // Reply can use the current connection to reply to a message received before
 // a reconnect. Concurrent replies to the same message are serialized. If a
 // previous reply still has an outstanding acknowledgment, Reply reconnects
-// before sending. Reply returns [ErrNotReplyable] if m has no callback reference.
+// before sending. Reply returns [ErrNotReplyable] if m lacks a callback request
+// ID or was received by another client.
 func (c *Client) Reply(ctx context.Context, m *Message, content Content) error {
 	_, err := c.ReplyWithResult(ctx, m, content)
 	return err
@@ -93,8 +94,13 @@ func (c *Client) ReplyWithFallback(ctx context.Context, m *Message, content Cont
 	return c.reply(ctx, m, content, true)
 }
 
+// A callback belongs to the receiving client across reconnects.
+func (c *Client) canReply(m *Message) bool {
+	return m != nil && m.reqID != "" && m.origin != nil && m.origin == c.origin
+}
+
 func (c *Client) reply(ctx context.Context, m *Message, content Content, fallback bool) (DeliveryResult, error) {
-	if m == nil || m.reqID == "" {
+	if !c.canReply(m) {
 		return DeliveryResult{}, ErrNotReplyable
 	}
 	body, err := outbound(content)

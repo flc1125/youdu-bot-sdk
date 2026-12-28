@@ -5,43 +5,18 @@
 //
 // # Connecting and handling callbacks
 //
-// Create a client with [New]. Use [Client.Run] to block until shutdown or
-// [Client.Start] to return after authentication. Register message and event
-// callbacks independently through [Handlers]. [WithStartupTimeout] limits
-// the first authentication and its retries. [Client.Status] reports the
-// current connection state.
+// Create a client with [New] and register callbacks through [Handlers].
+// [Client.Run] blocks until shutdown. See the [Incoming.Reply] example for
+// a bot that handles direct messages and group mentions, or the [Handlers]
+// example to receive session events alone.
 //
-//	client, err := youdubot.New("https://youdu.example.com:7443", botID, secret,
-//		youdubot.WithLogger(slog.Default()),
-//		youdubot.WithStartupTimeout(45*time.Second),
-//	)
-//	if err != nil {
-//		return err
-//	}
-//	onMessage := func(ctx context.Context, in *youdubot.Incoming) {
-//		m := in.Message
-//		if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
-//			return
-//		}
-//		if _, err := in.Reply(ctx, youdubot.Text("Got it")); err != nil {
-//			slog.WarnContext(ctx, "reply failed", "error", err)
-//		}
-//	}
-//	return client.Run(ctx, youdubot.Handlers{Message: onMessage})
+// For a one-off notification, see the [Client.Start] example. Start waits
+// for authentication and returns a handle. [Run.Close] stops the client
+// and waits for cleanup. [Run.Wait] reports the exit error.
 //
-// For a send-only client, use an empty [Handlers] value. The context passed
-// to [Client.Start] controls the entire lifetime. [Run.Close] stops the
-// connection and waits for shutdown. [Run.Wait] reports the exit error.
-//
-//	run, err := client.Start(ctx, youdubot.Handlers{})
-//	if err != nil {
-//		return err
-//	}
-//	defer run.Close()
-//	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-//	defer cancel()
-//	_, err = client.Send(sendCtx, youdubot.SingleChat(userID), youdubot.Text("Done"))
-//	return err
+// The context passed to either entry point controls the entire lifetime.
+// [WithStartupTimeout] limits the first authentication and its retries.
+// [Client.Status] reports the current connection state.
 //
 // # Sending messages and media
 //
@@ -75,6 +50,7 @@
 // and [Client.MessagePages] follow the server's pagination tokens.
 //
 // [Incoming.KnowledgeBase] binds document and revision reads to the original
-// callback sender. Keep the reader within that sender's request. Queries use
-// separate V5 authentication and never require the Youdu CLI at runtime.
+// callback sender. Its example reads a document in response to a direct
+// message. Keep the reader within that sender's request. Queries use separate
+// V5 authentication and never require the Youdu CLI at runtime.
 package youdubot

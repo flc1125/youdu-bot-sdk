@@ -110,7 +110,7 @@ The main fields of `Message`:
 | `Merged` | Forwarded conversation with its title and ordered entries, or `nil`. |
 | `Mentioned` | Whether a group message directly mentions the bot. Requires the bot's user ID. |
 | `MentionedUserIDs`, `MentionedAll` | Distinct user IDs in first-mention order and a separate flag for `@all`. An `@all` alone leaves `Mentioned` false. |
-| `Raw` | Original callback body, including unmodeled fields and any residual content in a revocation notice. |
+| `Raw` | Original callback body for explicit access. It may include revoked content. Go's `encoding/json` ignores this field. |
 
 `Run` returns when `ctx` is canceled or the server rejects the credentials, after waiting for all handlers to return. Each `Client` can run only once.
 
@@ -126,7 +126,7 @@ if q := m.Quote; q != nil {
 if record := m.Merged; record != nil {
 	fmt.Println(record.Title)
 	for _, item := range record.Items {
-		if item.Invalid {
+		if item.Invalid || item.Revoked {
 			continue
 		}
 		fmt.Println(item.Sender.Name, item.Text, item.Attachments)
@@ -141,8 +141,12 @@ For quoted replies, `Text` prefers the current inline text and falls back to `te
 
 Each forwarded entry has its own sender, time, text and attachment summaries. It may also contain a quote or a nested conversation. Summaries do not guarantee download access. A malformed Base64 or UTF-8 JSON entry keeps its position with `Invalid` set. The SDK limits a record to 100 entries and 256 KiB of decoded content across all levels, with at most three levels including the outer record. `Truncated` indicates omitted content anywhere in the record.
 
+Revocation notices in forwarded conversations, including nested entries, keep their position, sender and timestamp. They have `Revoked` set to true, `Invalid` set to false and no text, attachments, quote or nested conversation.
+
 ### Upgrading existing handlers
 
+- **JSON persistence** changes for `Raw` on messages, events and knowledge base records, and for `ProtocolError.Message`. Go's `encoding/json` skips these fields on both marshal and unmarshal. The Go fields remain available. Store them separately if needed and use an explicit struct to read them from older archives. Normal message text and document Markdown still appear in JSON. Avoid logging whole records.
+- **Error strings** omit server diagnostics. Use `errors.AsType` to inspect `*MediaHTTPError` or `*ProtocolError`. See [delivery semantics and errors](#delivery-semantics-and-errors).
 - **Revocations** arrive as `MessageRevoke`, including native codes 20 and 31. Skip these notices before responding. Text, media, quotes, forwarded records and mentions are cleared. The original `Raw` may still contain revoked content. Avoid logging it.
 - **Routing** preserves explicitly unknown chat types. Passing one to `Send` fails locally. Older callbacks that omit `chatType` still default to a single chat.
 - **Attachments** use the first source with valid media IDs in this order — the media list, named media nodes, then inline elements. Matching IDs fill missing metadata. Duplicate IDs appear once and different files may share a name. No media is downloaded during parsing.
@@ -371,12 +375,15 @@ The upload buffer limit must be nonnegative. Other durations and limits must be 
 | Error | Meaning and handling |
 | --- | --- |
 | `ErrDeliveryUnknown` | The request may have been sent but no ACK arrived, so the message may have been delivered. Consider the impact of a duplicate before resending. |
-| `*ProtocolError` | The server rejected the request; `Code` and `Message` give the reason. `CodeAuthFailed` means the credentials are wrong. |
+| `*ProtocolError` | The server rejected the operation. Check `Code` and `Command`. The error string omits the server's diagnostic `Message`, which may contain private data. `CodeAuthFailed` means the credentials are wrong. |
+| `*MediaHTTPError` | An upload or download returned a non-200 HTTP status. Check `Operation` and `HTTPStatus`. The SDK discards the response body and server status text. |
 | `ErrClosed` | `Run` has returned. The error also wraps the reason it exited. |
 | `ErrNotReplyable` | The client did not receive the message or the callback had no request ID. |
 | `ErrAlreadyStarted` | `Run` was called more than once on the same `Client`. |
 
 Use `errors.Is` to check the `Err…` sentinels and `errors.AsType[*youdubot.ProtocolError](err)` to inspect server errors.
+
+When a token is rejected during an active session, the disconnect error uses `"session"` as its command. The caller awaiting the rejected request still gets the original send or reply command.
 
 <a name="tls"></a>
 

@@ -13,6 +13,23 @@ import (
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
+func TestFallbackErrorOmitsServerMessages(t *testing.T) {
+	t.Parallel()
+	reply := &youdubot.ProtocolError{Command: "respond_msg", Code: 1202, Message: "private reply detail"}
+	send := &youdubot.ProtocolError{Command: "send_msg", Code: 403, Message: "private send detail"}
+	err := &youdubot.FallbackError{Reply: reply, Send: send}
+	assert.ErrorIs(t, err, send)
+	assert.Contains(t, err.Error(), "respond_msg")
+	assert.Contains(t, err.Error(), "1202")
+	assert.Contains(t, err.Error(), "send_msg")
+	assert.Contains(t, err.Error(), "403")
+	assert.NotContains(t, err.Error(), "private")
+	data, marshalErr := json.Marshal(err)
+	require.NoError(t, marshalErr)
+	assert.NotContains(t, string(data), "private")
+	assert.NotContains(t, string(data), `"Message"`)
+}
+
 func TestReplyFallback(t *testing.T) {
 	t.Parallel()
 	for _, chat := range []youdubot.Chat{youdubot.SingleChat("peer"), youdubot.GroupChat("room")} {

@@ -15,6 +15,26 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
+func TestSessionErrorOmitsServerMetadata(t *testing.T) {
+	t.Parallel()
+
+	code := wire.CodeTokenInvalid
+	for _, cmd := range []string{"", "private-command"} {
+		frame := wire.Frame{
+			Cmd: cmd, Headers: wire.Headers{ReqID: "private-id"},
+			Code: &code, Msg: "private detail",
+		}
+		err := new(Client).handle(new(conn), frame, nil, nil)
+		var rejected *ProtocolError
+		require.ErrorAs(t, err, &rejected)
+		assert.Equal(t, "session", rejected.Command)
+		assert.Equal(t, code, rejected.Code)
+		assert.Equal(t, frame.Msg, rejected.Message)
+		assert.NotContains(t, err.Error(), "private")
+		assert.NotContains(t, mustJSON(t, rejected), "private")
+	}
+}
+
 func TestWriteFailureMarksDeliveryUnknown(t *testing.T) {
 	t.Parallel()
 

@@ -35,6 +35,8 @@ type MergedItem struct {
 	Quote *Quote
 	// Merged contains a nested forwarded conversation.
 	Merged *MergedMessage
+	// Revoked marks a revocation notice. Only sender and time are retained.
+	Revoked bool `json:",omitempty"`
 	// Invalid reports an entry whose content could not be decoded.
 	Invalid bool
 }
@@ -113,6 +115,10 @@ func (b *mergeBudget) item(raw json.RawMessage, depth int) (MergedItem, bool) {
 	}
 
 	item.Invalid = false
+	if wire.IsRevoke(d.MsgType) {
+		item.Revoked = true
+		return item, false
+	}
 	if d.MsgType == "12" {
 		if depth >= maxMergedDepth {
 			return item, true

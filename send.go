@@ -43,7 +43,7 @@ func (r DeliveryResult) acknowledged(f wire.Frame) (DeliveryResult, error) {
 // details. It never splits or retries the message automatically.
 //
 // Send waits for an authenticated connection until ctx is done or
-// [Client.Run] stops. If Send returns [ErrDeliveryUnknown], the message may
+// the client stops. If Send returns [ErrDeliveryUnknown], the message may
 // have been delivered. The result retains the request ID in that case.
 func (c *Client) Send(ctx context.Context, to Chat, content Content) (DeliveryResult, error) {
 	if err := to.validate(); err != nil {

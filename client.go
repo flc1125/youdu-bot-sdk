@@ -2,7 +2,6 @@ package youdubot
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -27,7 +26,7 @@ func nilArgument(arg any) bool {
 // Client maintains the connection for one Youdu digital employee.
 // It handles authentication, heartbeats, reconnects, and acknowledgments.
 // Create a Client with [New]. Its methods are safe for concurrent use, and each
-// Client can be started once with [Client.Run].
+// Client can be started once with [Client.Run] or [Client.Start].
 type Client struct {
 	cfg     config
 	http    *http.Client
@@ -37,17 +36,17 @@ type Client struct {
 
 	mu      sync.Mutex
 	started bool
-	exitErr error // non-nil after Run returns
+	exitErr error // non-nil when the connection loop stops
 	conn    *conn // the current authenticated connection
 	status  Status
-	changed chan struct{} // wakes callers when the connection changes or Run stops
+	changed chan struct{} // wakes callers when the connection changes or stops
 }
 
-// ConnectionState describes the current phase of [Client.Run].
+// ConnectionState describes the current phase of a [Client].
 type ConnectionState string
 
 const (
-	// StateIdle means Run has not started.
+	// StateIdle means the client has not started.
 	StateIdle ConnectionState = "idle"
 	// StateConnecting includes dialing and authenticating, including retries.
 	StateConnecting ConnectionState = "connecting"
@@ -86,8 +85,8 @@ type Status struct {
 // New creates a client for the digital employee identified by botID and secret.
 // The baseURL argument accepts a Youdu server host name or IP address, such as
 // "https://youdu.example.com:7443". The defaults are HTTPS and port 7443.
-// [Client.Run] opens the WebSocket. V5 queries authenticate independently
-// over HTTPS on first use.
+// [Client.Run] and [Client.Start] open the WebSocket. V5 queries authenticate
+// independently over HTTPS on first use.
 func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 	cfg, err := newConfig(baseURL, botID, secret, opts)
 	if err != nil {
@@ -113,72 +112,9 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 	}, nil
 }
 
-// Run connects to Youdu, dispatches callbacks to h, and reconnects after disconnects.
-//
-// Callbacks from the same chat run one at a time in arrival order. Different
-// chats can run concurrently, up to the limit set by [WithMaxConcurrency].
-//
-// Run stops when ctx is done or the server rejects the credentials with
-// [CodeAuthFailed]. During shutdown, Run cancels the callback context and
-// waits for active callbacks to return. A second start returns [ErrAlreadyStarted].
-func (c *Client) Run(ctx context.Context, h Handlers) (runErr error) {
-	c.mu.Lock()
-	if c.started {
-		c.mu.Unlock()
-		return ErrAlreadyStarted
-	}
-	c.started = true
-	c.mu.Unlock()
-
-	handlerCtx, cancelHandlers := context.WithCancel(ctx)
-	d := newDispatcher(handlerCtx, c.cfg.maxConcurrency, c.cfg.queueSize, c.log)
-	defer func() {
-		c.mu.Lock()
-		c.conn, c.exitErr = nil, runErr
-		c.status.RetryCount = 0
-		c.notifyLocked()
-		c.mu.Unlock()
-		cancelHandlers()
-		d.wait()
-		c.http.CloseIdleConnections()
-	}()
-
-	var session identity
-	for attempt := 0; ; {
-		cn, early, err := c.connect(ctx, session, h)
-		if err == nil {
-			session = cn.identity
-			c.setConn(cn, nil)
-			c.log.Info("youdubot: authenticated", "bot_gid", cn.gid)
-			connectedAt := time.Now()
-			err = c.serve(cn, early, d, h)
-			if time.Since(connectedAt) >= stableSession {
-				attempt = 0
-			}
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		c.setConn(nil, err)
-		if perr, ok := errors.AsType[*ProtocolError](err); ok {
-			if perr.Code == CodeAuthFailed {
-				return err
-			}
-			if cn == nil || perr.Code == CodeTokenInvalid {
-				session.token = ""
-			}
-		}
-		delay := c.backoff(attempt)
-		attempt = min(attempt+1, fastRetries)
-		c.log.Warn("youdubot: disconnected", "error", err, "retry_in", delay)
-		if err := c.waitRetry(ctx, delay); err != nil {
-			return err
-		}
-	}
-}
-
 // WaitReady waits for an authenticated connection or until ctx is done.
-// After [Client.Run] stops, WaitReady returns [ErrClosed] wrapping the exit error.
+// It can be called before startup or during reconnects. Once the client
+// stops, WaitReady returns [ErrClosed] wrapping the exit error.
 func (c *Client) WaitReady(ctx context.Context) error {
 	_, err := c.acquire(ctx)
 	return err

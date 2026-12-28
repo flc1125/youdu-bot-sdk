@@ -162,7 +162,7 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 
 // Download opens a stream for the given media file. The caller must close the
 // returned [io.ReadCloser]. Download waits for an authenticated connection
-// until ctx is done or [Client.Run] stops.
+// until ctx is done or the client stops.
 func (c *Client) Download(ctx context.Context, m Media) (io.ReadCloser, error) {
 	if m.ID == "" {
 		return nil, errors.New("youdubot: media ID is required")

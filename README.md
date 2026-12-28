@@ -39,6 +39,10 @@ Requires Go 1.26 or later. The package name is `youdubot`.
 
 ## 🚀 Quick start
 
+### Run a bot
+
+Use `Run` for a service that handles callbacks until shutdown. This example gives the bot 45 seconds to authenticate, including retries. After the first successful authentication, the bot can keep running and reconnecting until you stop it.
+
 ```go
 package main
 
@@ -47,6 +51,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/flc1125/youdu-bot-sdk"
 )
@@ -60,6 +65,7 @@ func main() {
 		os.Getenv("YOUDU_BOT_ID"),
 		os.Getenv("YOUDU_BOT_SECRET"),
 		youdubot.WithLogger(slog.Default()),
+		youdubot.WithStartupTimeout(45*time.Second),
 	)
 	if err != nil {
 		slog.Error("invalid config", "error", err)
@@ -90,13 +96,38 @@ read -rs YOUDU_BOT_SECRET && export YOUDU_BOT_SECRET
 go run ./examples/echo
 ```
 
+### Send a notification
+
+For a one-off notification or a bot embedded in another service, call `Start` on a new client. It waits for the first successful authentication and returns a handle while the connection runs in the background. The context passed to `Start` controls the entire lifetime. Use a separate deadline for the send.
+
+```go
+func notify(ctx context.Context, client *youdubot.Client, to youdubot.Chat) error {
+	run, err := client.Start(ctx, youdubot.Handlers{})
+	if err != nil {
+		return err
+	}
+	defer run.Close()
+
+	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err = client.Send(sendCtx, to, youdubot.Text("Task complete"))
+	return err
+}
+```
+
+Each client can start once, through either `Run` or `Start`. Startup failure returns an error after cleanup. Create a new client to try again. Both methods retry temporary connection errors. An explicit credential rejection (`CodeAuthFailed`) stops the client.
+
+Set `WithStartupTimeout` on `New` to bound the first authentication. When that timeout expires, the error matches `context.DeadlineExceeded` and wraps the last connection failure if available. For example, use `errors.As` to inspect a certificate error. The default has no additional startup deadline.
+
+For long-running services, `run.Wait()` reports the exit error, including a later credential rejection. `run.Close()` cancels the client and waits for active callbacks to finish. It is safe to call repeatedly. If `Close` stops the client, `Wait` returns `context.Canceled`. Inside a callback, cancel the parent context and return so shutdown can finish.
+
 <a name="usage"></a>
 
 ## 📖 Usage
 
 ### Handling messages
 
-`Run` accepts a `Handlers` value. Register `Message`, `Event` or both. Use `Handlers{}` for a send-only client. Unregistered callbacks skip the queue, including during authentication. Messages and events from the same chat run one at a time in arrival order. Different chats can run concurrently within the shared queue and concurrency limits.
+`Run` and `Start` accept a `Handlers` value. Register `Message`, `Event` or both. Use `Handlers{}` for a send-only client. Unregistered callbacks skip the queue, including during authentication. Messages and events from the same chat run one at a time in arrival order. Different chats can run concurrently within the shared queue and concurrency limits.
 
 The message handler receives an `*Incoming` bound to the client that received the callback. Use `in.Reply` to reply and `in.KnowledgeBase()` to read as the original sender. The same handler can serve multiple clients.
 
@@ -118,8 +149,6 @@ The main fields of `Message`:
 | `Mentioned` | Whether a group message directly mentions the bot. Requires the bot's user ID. |
 | `MentionedUserIDs`, `MentionedAll` | Distinct user IDs in first-mention order and a separate flag for `@all`. An `@all` alone leaves `Mentioned` false. |
 | `Raw` | Original callback body for explicit access. It may include revoked content. Go's `encoding/json` ignores this field. |
-
-`Run` returns when `ctx` is canceled or the server rejects the credentials, after waiting for all handlers to return. Each `Client` can run only once.
 
 ### Quoted replies and forwarded conversations
 
@@ -279,7 +308,7 @@ We checked requests from [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 2
 
 #### Sessions and history
 
-Import `github.com/flc1125/youdu-bot-sdk/im` for query and page types. The bot needs `im:read`. These calls work without `Run`. Depending on the bot's grants, the result can include conversations visible to its owner. **Check the requester's access independently** before sharing any history. Never automatically relay it to a different chat.
+Import `github.com/flc1125/youdu-bot-sdk/im` for query and page types. The bot needs `im:read`. These calls work without starting the client. Depending on the bot's grants, the result can include conversations visible to its owner. **Check the requester's access independently** before sharing any history. Never automatically relay it to a different chat.
 
 ```go
 func recentCount(ctx context.Context, client *youdubot.Client, sessionID string) (int, error) {
@@ -349,7 +378,7 @@ return client.Run(ctx, youdubot.Handlers{
 
 ### Connection state
 
-`WaitReady` waits for the first authentication to complete. Call it at startup to catch address, credential or certificate problems early. `Status` reports readiness, the bot's user ID, its current owner's user ID, the most recent connection error and the number of callbacks dropped due to backlog.
+`WaitReady` waits for an authenticated connection, including during reconnects. It can wait before another goroutine starts `Run`. A deadline on `WaitReady` only ends that wait. `Start` already waits for authentication. `Status` reports readiness, the bot's user ID, its current owner's user ID, the most recent connection error and the number of callbacks dropped due to backlog.
 
 `Status().OwnerGID` comes from the current authentication. It is empty while disconnected or when the server omits the owner or returns zero. Require a nonempty owner ID before comparing it to `m.Sender.UserID` for owner-only actions.
 
@@ -381,12 +410,13 @@ client, err := youdubot.New("10.0.0.8", botID, secret,
 | `WithDevice` | Detected automatically | Device information reported during authentication, shown in Youdu as the machine the bot runs on. |
 | `WithLogger` | Discard | A `*slog.Logger` that records connections, reconnects, drops and similar events. |
 | `WithHeartbeat` | 30s, 15s | Interval between heartbeats, and how long to wait for a response before reconnecting. |
+| `WithStartupTimeout` | 0 (disabled) | Total time for the first authentication, including dial attempts and retry delays. Reconnects after success are unaffected. |
 | `WithAckTimeout` | 5s | Time limit for each send, from the write until the ACK arrives. |
 | `WithMaxConcurrency` | 16 | Maximum number of handlers running at once. |
 | `WithQueueSize` | 256 | Maximum number of received messages not yet handled. New messages beyond the limit are dropped. |
 | `WithUploadBufferLimit` | 0 (unlimited) | Maximum file size in bytes for uploads of unknown length. Known-length uploads stream directly. |
 
-The upload buffer limit must be nonnegative. Other durations and limits must be positive. `New` rejects invalid values and nil options.
+The startup timeout and upload buffer limit must be nonnegative. Other durations and limits must be positive. `New` rejects invalid values and nil options.
 
 <a name="delivery-semantics-and-errors"></a>
 
@@ -404,9 +434,9 @@ The upload buffer limit must be nonnegative. Other durations and limits must be 
 | `ErrDeliveryUnknown` | The request may have been sent but no ACK arrived, so the message may have been delivered. Consider the impact of a duplicate before resending. |
 | `*ProtocolError` | The server rejected the operation. Check `Code` and `Command`. The error string omits the server's diagnostic `Message`, which may contain private data. `CodeAuthFailed` means the credentials are wrong. |
 | `*MediaHTTPError` | An upload or download returned a non-200 HTTP status. Check `Operation` and `HTTPStatus`. The SDK discards the response body and server status text. |
-| `ErrClosed` | `Run` has returned. The error also wraps the reason it exited. |
+| `ErrClosed` | The client stopped. The error also wraps the reason it exited. |
 | `ErrNotReplyable` | The callback is unbound, its message was replaced, or the callback had no request ID. |
-| `ErrAlreadyStarted` | `Run` was called more than once on the same `Client`. |
+| `ErrAlreadyStarted` | `Start` or `Run` was called on a client that had already started or stopped. |
 
 Use `errors.Is` to check the `Err…` sentinels and `errors.AsType[*youdubot.ProtocolError](err)` to inspect server errors.
 

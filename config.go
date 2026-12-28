@@ -59,6 +59,13 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 	return optionFunc(func(c *config) { c.heartbeat, c.pongTimeout = interval, timeout })
 }
 
+// WithStartupTimeout limits the time [Client.Start] or [Client.Run] can spend
+// reaching the first authenticated connection, including retries. Zero (the
+// default) leaves startup bounded only by the caller's context.
+func WithStartupTimeout(d time.Duration) Option {
+	return optionFunc(func(c *config) { c.startupTimeout = d })
+}
+
 // WithAckTimeout limits the time for a message write and its acknowledgment.
 // The duration must be positive and defaults to 5 seconds.
 func WithAckTimeout(d time.Duration) Option {
@@ -94,6 +101,7 @@ type config struct {
 	logger *slog.Logger
 
 	heartbeat, pongTimeout, ackTimeout time.Duration
+	startupTimeout                     time.Duration
 	maxConcurrency, queueSize          int
 	uploadBufferLimit                  int64
 }
@@ -124,6 +132,9 @@ func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
 	}
 	if c.heartbeat <= 0 || c.pongTimeout <= 0 || c.ackTimeout <= 0 {
 		return config{}, errors.New("youdubot: heartbeat and ACK timeouts must be positive")
+	}
+	if c.startupTimeout < 0 {
+		return config{}, errors.New("youdubot: negative startup timeout")
 	}
 	if c.maxConcurrency <= 0 || c.queueSize <= 0 {
 		return config{}, errors.New("youdubot: concurrency and queue size must be positive")

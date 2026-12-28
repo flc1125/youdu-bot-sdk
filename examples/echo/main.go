@@ -32,35 +32,21 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		os.Getenv("YOUDU_BOT_ID"),
 		os.Getenv("YOUDU_BOT_SECRET"),
 		youdubot.WithLogger(logger),
+		youdubot.WithStartupTimeout(45*time.Second),
 	)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, client, 45*time.Second)
+	return serve(ctx, client)
 }
 
-// serve runs the bot. If the first authentication takes longer than startupTimeout, it returns early with
-// the most recent connection error to help diagnose the configuration.
-func serve(ctx context.Context, client *youdubot.Client, startupTimeout time.Duration) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- client.Run(ctx, youdubot.Handlers{Message: echo}) }()
-
-	readyCtx, cancelReady := context.WithTimeout(ctx, startupTimeout)
-	err := client.WaitReady(readyCtx)
-	cancelReady()
+func serve(ctx context.Context, client *youdubot.Client) error {
+	run, err := client.Start(ctx, youdubot.Handlers{Message: echo})
 	if err != nil {
-		lastErr := client.Status().LastError
-		cancel()
-		<-done //nolint:errcheck // Preserve the startup error after stopping the client.
-		if errors.Is(err, context.DeadlineExceeded) && lastErr != nil {
-			return fmt.Errorf("timed out waiting for Youdu authentication; last connection error: %w (%w)", lastErr, err)
-		}
 		return fmt.Errorf("waiting for Youdu authentication: %w", err)
 	}
 	slog.InfoContext(ctx, "authenticated with Youdu", "bot_gid", client.Status().BotGID)
-	return <-done
+	return run.Wait()
 }
 
 func echo(ctx context.Context, in *youdubot.Incoming) {

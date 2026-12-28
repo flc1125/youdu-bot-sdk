@@ -5,12 +5,15 @@
 //
 // # Connecting and handling callbacks
 //
-// Create a client with [New] and start it with [Client.Run]. Register message
-// and event callbacks independently through [Handlers]. Use [Client.WaitReady]
-// to wait for authentication and [Client.Status] to inspect connection state.
+// Create a client with [New]. Use [Client.Run] to block until shutdown or
+// [Client.Start] to return after authentication. Register message and event
+// callbacks independently through [Handlers]. [WithStartupTimeout] limits
+// the first authentication and its retries. [Client.Status] reports the
+// current connection state.
 //
 //	client, err := youdubot.New("https://youdu.example.com:7443", botID, secret,
 //		youdubot.WithLogger(slog.Default()),
+//		youdubot.WithStartupTimeout(45*time.Second),
 //	)
 //	if err != nil {
 //		return err
@@ -25,6 +28,20 @@
 //		}
 //	}
 //	return client.Run(ctx, youdubot.Handlers{Message: onMessage})
+//
+// For a send-only client, use an empty [Handlers] value. The context passed
+// to [Client.Start] controls the entire lifetime. [Run.Close] stops the
+// connection and waits for shutdown. [Run.Wait] reports the exit error.
+//
+//	run, err := client.Start(ctx, youdubot.Handlers{})
+//	if err != nil {
+//		return err
+//	}
+//	defer run.Close()
+//	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+//	defer cancel()
+//	_, err = client.Send(sendCtx, youdubot.SingleChat(userID), youdubot.Text("Done"))
+//	return err
 //
 // # Sending messages and media
 //

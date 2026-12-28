@@ -39,10 +39,10 @@ func TestServeReportsStartupConnectionError(t *testing.T) {
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.StartTLS()
 	t.Cleanup(server.Close)
-	client, err := youdubot.New(server.URL, "fixture-bot", "fixture-secret")
+	client, err := youdubot.New(server.URL, "fixture-bot", "fixture-secret", youdubot.WithStartupTimeout(2*time.Second))
 	require.NoError(t, err)
 
-	err = serve(t.Context(), client, 2*time.Second)
+	err = serve(t.Context(), client)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	var authorityError x509.UnknownAuthorityError
 	require.ErrorAs(t, err, &authorityError)
@@ -59,7 +59,7 @@ func TestServeReportsAuthRejection(t *testing.T) {
 		}
 	})
 
-	err := serve(t.Context(), client, 5*time.Second)
+	err := serve(t.Context(), client)
 	require.ErrorContains(t, err, "waiting for Youdu authentication")
 	var protocol *youdubot.ProtocolError
 	require.ErrorAs(t, err, &protocol)
@@ -123,7 +123,7 @@ func TestServeEchoesDirectAndMentionedMessages(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serveErr = serve(ctx, client, 5*time.Second)
+		serveErr = serve(ctx, client)
 	}()
 	defer func() {
 		cancel()
@@ -195,7 +195,8 @@ func newEchoClient(t *testing.T, handle func(context.Context, *websocket.Conn)) 
 	})
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	client, err := youdubot.New(server.URL, "fixture-bot", "fixture-secret", youdubot.WithTLSConfig(&tls.Config{RootCAs: roots}))
+	client, err := youdubot.New(server.URL, "fixture-bot", "fixture-secret",
+		youdubot.WithTLSConfig(&tls.Config{RootCAs: roots}), youdubot.WithStartupTimeout(5*time.Second))
 	require.NoError(t, err)
 	return client
 }

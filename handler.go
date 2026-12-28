@@ -2,8 +2,8 @@ package youdubot
 
 import "context"
 
-// Handlers selects the callbacks delivered by [Client.Run]. Each function is
-// optional. Use Handlers{} for a client that only sends messages.
+// Handlers selects the callbacks delivered by [Client.Run] or [Client.Start].
+// Each function is optional. Use Handlers{} for a send-only client.
 //
 // Messages and events from the same chat run in arrival order. Different
 // chats can run concurrently. The client recovers and logs callback panics

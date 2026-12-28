@@ -18,20 +18,13 @@ func TestLiveAuthentication(t *testing.T) {
 	if host == "" || botID == "" || secret == "" {
 		t.Skip("set YOUDU_HOST, YOUDU_BOT_ID and YOUDU_BOT_SECRET to test a live server")
 	}
-	client, err := youdubot.New(host, botID, secret)
+	client, err := youdubot.New(host, botID, secret, youdubot.WithStartupTimeout(45*time.Second))
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- client.Run(ctx, youdubot.Handlers{})
-	}()
-
-	readyErr := client.WaitReady(ctx)
+	run, err := client.Start(t.Context(), youdubot.Handlers{})
+	require.NoError(t, err)
 	status := client.Status()
-	cancel()
-	require.ErrorIs(t, <-done, context.Canceled)
-	require.NoError(t, readyErr, "last connection error: %v", status.LastError)
+	run.Close()
+	require.ErrorIs(t, run.Wait(), context.Canceled)
 	require.NotEmpty(t, status.BotGID)
 }

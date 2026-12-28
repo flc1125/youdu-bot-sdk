@@ -69,7 +69,7 @@ func TestUploadResponseErrors(t *testing.T) {
 				_, err := io.WriteString(w, tt.response)
 				assert.NoError(t, err)
 			})
-			h := start(t, server, newRecorder())
+			h := start(t, server, youdubot.Handlers{})
 
 			media, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", strings.NewReader("content"))
 			assert.Zero(t, media)
@@ -120,7 +120,7 @@ func TestUploadDeterminesMultipartLength(t *testing.T) {
 		_, err = io.WriteString(w, `{"mediaId":"file-1"}`)
 		assert.NoError(t, err)
 	})
-	h := start(t, server, newRecorder())
+	h := start(t, server, youdubot.Handlers{})
 
 	const prefix = "skip this prefix: "
 	reader := strings.NewReader(prefix + content)
@@ -164,7 +164,7 @@ func TestUploadBufferLimit(t *testing.T) {
 		uploads <- string(data)
 		_, _ = io.WriteString(w, `{"mediaId":"file-1"}`)
 	})
-	h := start(t, server, newRecorder(), youdubot.WithUploadBufferLimit(3))
+	h := start(t, server, youdubot.Handlers{}, youdubot.WithUploadBufferLimit(3))
 
 	r := strings.NewReader("abcdef")
 	media, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", uploadReaderFunc(r.Read))
@@ -193,7 +193,7 @@ func TestUploadFailsWhenReaderPositionCannotBeRestored(t *testing.T) {
 		t.Error("upload sent after losing the original reader position")
 		_, _ = io.WriteString(w, `{"mediaId":"unexpected"}`)
 	})
-	h := start(t, server, newRecorder())
+	h := start(t, server, youdubot.Handlers{})
 
 	r := failingSeekReader{strings.NewReader("hello"), io.SeekStart}
 	media, err := h.client.Upload(h.ctx, youdubot.MediaFile, "file.txt", r)
@@ -233,7 +233,7 @@ func TestDownloadDoesNotFollowRedirect(t *testing.T) {
 		assert.Equal(t, "file", r.URL.Query().Get("kind"))
 		http.Redirect(w, r, target.URL, http.StatusFound)
 	})
-	h := start(t, server, newRecorder())
+	h := start(t, server, youdubot.Handlers{})
 
 	body, err := h.client.Download(h.ctx, youdubot.Media{ID: "file-1"})
 	if body != nil {
@@ -269,7 +269,7 @@ func TestMediaCancellationDuringRequest(t *testing.T) {
 				}
 				<-release
 			})
-			h := start(t, server, newRecorder())
+			h := start(t, server, youdubot.Handlers{})
 			ctx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
 			result := make(chan error, 1)
@@ -316,7 +316,7 @@ func TestMediaWaitEndsWhenClientStops(t *testing.T) {
 		t.Error("media request sent after the client stopped")
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	h := start(t, server, newRecorder())
+	h := start(t, server, youdubot.Handlers{})
 
 	reader := uploadReaderFunc(func(p []byte) (int, error) {
 		close(endSession)

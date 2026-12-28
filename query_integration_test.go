@@ -65,32 +65,33 @@ func TestLiveKBRead(t *testing.T) {
 	docID := liveValue(t, "YOUDU_TEST_DOC_ID")
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	incoming := make(chan *youdubot.Message, 1)
+	incoming := make(chan *youdubot.Incoming, 1)
 	done := make(chan struct{})
 	var runErr error
 	go func() {
 		defer close(done)
-		runErr = client.Run(ctx, youdubot.HandlerFunc(func(_ context.Context, m *youdubot.Message) {
+		runErr = client.Run(ctx, youdubot.Handlers{Message: func(_ context.Context, in *youdubot.Incoming) {
+			m := in.Message
 			if m.Sender.UserID == sender && m.Chat.Type == youdubot.ChatSingle && m.Text == "/sdk-kb-read-test" {
 				select {
-				case incoming <- m:
+				case incoming <- in:
 				default:
 				}
 			}
-		}))
+		}})
 	}()
 	defer func() { cancel(); <-done }()
 	require.NoError(t, client.WaitReady(ctx))
 	t.Log("waiting for the designated sender's direct /sdk-kb-read-test message")
-	var m *youdubot.Message
+	var in *youdubot.Incoming
 	select {
-	case m = <-incoming:
+	case in = <-incoming:
 	case <-done:
 		t.Fatalf("bot stopped before callback: %v", runErr)
 	case <-ctx.Done():
 		t.Fatal("no test callback received")
 	}
-	reader, err := client.KnowledgeBase(m)
+	reader, err := in.KnowledgeBase()
 	require.NoError(t, err)
 	doc, err := reader.ReadDocument(ctx, docID)
 	if !allow {

@@ -25,7 +25,7 @@ func TestLiveAuthentication(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Run(ctx, youdubot.HandlerFunc(func(context.Context, *youdubot.Message) {}))
+		done <- client.Run(ctx, youdubot.Handlers{})
 	}()
 
 	readyErr := client.WaitReady(ctx)

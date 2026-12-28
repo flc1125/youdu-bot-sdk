@@ -1,5 +1,5 @@
 // Package kb holds read-only knowledge base results. Obtain a reader with
-// the parent youdubot package's Client.KnowledgeBase from a trusted callback.
+// the parent youdubot package's Incoming.KnowledgeBase from a trusted callback.
 // Raw fields preserve the original server records for explicit access.
 // The encoding/json package ignores them.
 package kb

@@ -50,7 +50,7 @@ func TestConnectionStateChanges(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- client.Run(ctx, newRecorder()) }()
+	go func() { done <- client.Run(ctx, youdubot.Handlers{}) }()
 
 	for attempt := 1; attempt <= 3; attempt++ {
 		assert.Equal(t, attempt, receive(t, ctx, authenticating))

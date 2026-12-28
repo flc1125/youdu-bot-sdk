@@ -20,23 +20,23 @@ import (
 var ErrUntrustedSender = errors.New("youdubot: knowledge base requires an original callback sender")
 
 // KnowledgeBase is a read-only view scoped to one callback sender.
-// Obtain it through [Client.KnowledgeBase] and do not share it across users.
+// Obtain it through [Incoming.KnowledgeBase] and do not share it across users.
 type KnowledgeBase struct {
 	client *Client
 	gid    uint64
 }
 
-// KnowledgeBase binds all reads to the sender of a message received by c.
+// KnowledgeBase binds all reads to the original callback sender.
 // Missing, nonnumeric or changed sender IDs cannot enable bot-only reads.
-func (c *Client) KnowledgeBase(m *Message) (*KnowledgeBase, error) {
-	if m == nil || m.origin == nil || m.origin != c.origin || m.Sender.UserID != m.senderID {
+func (in *Incoming) KnowledgeBase() (*KnowledgeBase, error) {
+	if !in.bound() || in.Message.Sender.UserID != in.senderID {
 		return nil, ErrUntrustedSender
 	}
-	gid, err := strconv.ParseUint(m.senderID, 10, 64)
+	gid, err := strconv.ParseUint(in.senderID, 10, 64)
 	if err != nil || gid == 0 {
 		return nil, ErrUntrustedSender
 	}
-	return &KnowledgeBase{client: c, gid: gid}, nil
+	return &KnowledgeBase{client: in.client, gid: gid}, nil
 }
 
 func (k *KnowledgeBase) query(ctx context.Context, path string, args map[string]any, dst any) error {

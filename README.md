@@ -66,15 +66,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	err = client.Run(ctx, youdubot.HandlerFunc(func(ctx context.Context, m *youdubot.Message) {
-		if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
-			return // only respond to direct chats and explicit group mentions
-		}
-		if err := client.Reply(ctx, m, youdubot.Text("Got it")); err != nil {
-			slog.WarnContext(ctx, "reply failed", "error", err)
-		}
-	}))
+	err = client.Run(ctx, youdubot.Handlers{Message: onMessage})
 	slog.Info("bot stopped", "error", err)
+}
+
+func onMessage(ctx context.Context, in *youdubot.Incoming) {
+	m := in.Message
+	if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
+		return // only respond to direct chats and explicit group mentions
+	}
+	if _, err := in.Reply(ctx, youdubot.Text("Got it")); err != nil {
+		slog.WarnContext(ctx, "reply failed", "error", err)
+	}
 }
 ```
 
@@ -93,7 +96,11 @@ go run ./examples/echo
 
 ### Handling messages
 
-`Run` keeps the connection alive and passes each received message to the `Handler`. Messages from the same chat are handled one at a time in arrival order, while different chats are handled concurrently. A slow task in one chat only delays later messages in that chat, not in other chats.
+`Run` accepts a `Handlers` value. Register `Message`, `Event` or both. Use `Handlers{}` for a send-only client. Unregistered callbacks skip the queue, including during authentication. Messages and events from the same chat run one at a time in arrival order. Different chats can run concurrently within the shared queue and concurrency limits.
+
+The message handler receives an `*Incoming` bound to the client that received the callback. Use `in.Reply` to reply and `in.KnowledgeBase()` to read as the original sender. The same handler can serve multiple clients.
+
+Use `m := in.Message` for the message data. Treat it as read-only. Retain just `m` for later processing so the client and its credentials can be released. Replacing the message pointer invalidates the binding. Creating an `Incoming` from stored data cannot restore it.
 
 The main fields of `Message`:
 
@@ -145,6 +152,18 @@ Revocation notices in forwarded conversations, including nested entries, keep th
 
 ### Upgrading existing handlers
 
+Change the message parameter from `*youdubot.Message` to `*youdubot.Incoming` and read message fields through `m := in.Message`. Register functions or method values directly.
+
+| Previous API | Replacement |
+| --- | --- |
+| `client.Run(ctx, youdubot.HandlerFunc(fn))` | `client.Run(ctx, youdubot.Handlers{Message: fn})` |
+| `Handler` and optional `EventHandler` interfaces | `youdubot.Handlers{Message: bot.HandleMessage, Event: bot.HandleEvent}` |
+| `err := client.Reply(ctx, m, content)` | `_, err := in.Reply(ctx, content)` |
+| `client.ReplyWithResult(ctx, m, content)` | `in.Reply(ctx, content)` |
+| `client.ReplyWithFallback(ctx, m, content)` | `in.ReplyWithFallback(ctx, content)` |
+| `client.ReplyTextParts(ctx, m, text, limit)` | `in.ReplyTextParts(ctx, text, limit)` |
+| `client.KnowledgeBase(m)` | `in.KnowledgeBase()` |
+
 - **JSON persistence** changes for `Raw` on messages, events and knowledge base records, and for `ProtocolError.Message`. Go's `encoding/json` skips these fields on both marshal and unmarshal. The Go fields remain available. Store them separately if needed and use an explicit struct to read them from older archives. Normal message text and document Markdown still appear in JSON. Avoid logging whole records.
 - **Error strings** omit server diagnostics. Use `errors.AsType` to inspect `*MediaHTTPError` or `*ProtocolError`. See [delivery semantics and errors](#delivery-semantics-and-errors).
 - **Revocations** arrive as `MessageRevoke`, including native codes 20 and 31. Skip these notices before responding. Text, media, quotes, forwarded records and mentions are cleared. The original `Raw` may still contain revoked content. Avoid logging it.
@@ -165,7 +184,7 @@ While no connection is ready, `Send`, `Reply`, `Upload` and `Download` wait for 
 
 ### Delivery results and expired replies
 
-`Send` and `Reply` still make a single attempt. Use `SendWithResult` or `ReplyWithResult` to inspect the request and its acknowledgment (ACK). All four methods use the same error semantics.
+`client.Send`, `client.SendWithResult` and `in.Reply` each make one attempt. Both `client.SendWithResult` and `in.Reply` return a `DeliveryResult` with request and acknowledgment (ACK) details.
 
 ```go
 result, err := client.SendWithResult(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
@@ -190,7 +209,7 @@ fmt.Println(result.Command, result.MessageID)
 To allow **one direct send** after an explicit `1202` (`CodeContextMissing`) reply rejection, call `ReplyWithFallback` inside the handler.
 
 ```go
-result, err := client.ReplyWithFallback(ctx, m, youdubot.Text("Report ready"))
+result, err := in.ReplyWithFallback(ctx, youdubot.Text("Report ready"))
 if err != nil {
 	return err
 }
@@ -204,7 +223,7 @@ The callback must explicitly supply a single or group chat and a nonempty, nonze
 Use `SendTextParts` to send a sequence or `ReplyTextParts` to reply with the first part and send the rest directly to the same chat. The latter checks the original route before the first write using the same rules as `ReplyWithFallback`. It holds the reply lock for the sequence and never falls back. Each part waits for the preceding ACK.
 
 ```go
-progress, err := client.ReplyTextParts(ctx, m, report, 0)
+progress, err := in.ReplyTextParts(ctx, report, 0)
 if err != nil {
 	return fmt.Errorf("confirmed %d parts, failed part %d: %w", progress.Confirmed, progress.FailedPart, err)
 }
@@ -276,11 +295,11 @@ History covers V5 sync messages. `im.Message.Content` preserves the server strin
 
 #### Knowledge base
 
-The bot needs `kb:read`. Obtain a reader from the original callback on the receiving client. Every request carries that sender's numeric GID for the server to enforce access. Missing, invalid, modified or foreign sender identities return `ErrUntrustedSender`. Keep the reader scoped to the requesting user. A sender's permission does not establish access for everyone in a group.
+The bot needs `kb:read`. Obtain a reader from the incoming callback. Every request carries that sender's numeric GID for the server to enforce access. Missing, invalid, modified or foreign sender identities return `ErrUntrustedSender`. Keep the reader scoped to the requesting user. A sender's permission does not establish access for everyone in a group.
 
 ```go
-func changed(ctx context.Context, client *youdubot.Client, m *youdubot.Message, docID, versionID string) (bool, error) {
-	reader, err := client.KnowledgeBase(m)
+func changed(ctx context.Context, in *youdubot.Incoming, docID, versionID string) (bool, error) {
+	reader, err := in.KnowledgeBase()
 	if err != nil {
 		return false, err
 	}
@@ -306,18 +325,16 @@ Use `ListWikis(ctx)`, `ListDocuments(ctx, wikiID)` and `ListVersions(ctx, docID)
 
 ### Session events
 
-If the handler also implements `EventHandler`, it receives session events in arrival order alongside messages from the same chat. When caching titles, compare `Event.Version` within the same chat to detect stale updates. Use `Event.Time` when no version is available. Missing fields have their zero values.
+Set `Handlers.Event` to receive session events. The example below subscribes only to events. When caching titles, compare `Event.Version` within the same chat to detect stale updates. Use `Event.Time` when no version is available. Missing fields have their zero values.
 
 ```go
-type bot struct{ client *youdubot.Client }
-
-func (b *bot) HandleMessage(ctx context.Context, m *youdubot.Message) { /* ... */ }
-
-func (b *bot) HandleEvent(ctx context.Context, e *youdubot.Event) {
-	if e.Type == youdubot.EventSessionUpdate {
-		slog.InfoContext(ctx, "group renamed", "chat_id", e.Chat.ID, "title", e.Title)
-	}
-}
+return client.Run(ctx, youdubot.Handlers{
+	Event: func(ctx context.Context, e *youdubot.Event) {
+		if e.Type == youdubot.EventSessionUpdate {
+			slog.InfoContext(ctx, "group renamed", "chat_id", e.Chat.ID, "title", e.Title)
+		}
+	},
+})
 ```
 
 ### Connection state
@@ -365,10 +382,10 @@ The upload buffer limit must be nonnegative. Other durations and limits must be 
 
 ## 📬 Delivery semantics and errors
 
-`Send` and `Reply` return `nil` only after the server acknowledges the message.
+`client.Send` and `in.Reply` return a nil error only after the server acknowledges the message.
 
 - **Multiple replies to one message** are sent one at a time in call order, and can be made from multiple goroutines. If a reply's ACK is still outstanding when the next reply starts, the SDK reconnects before sending it.
-- **Use the client that received the message** for all reply methods, even when clients share credentials. The same client can still reply after reconnecting.
+- **Replies stay bound to the receiving client** across reconnects. Copies of the same `Incoming` share the reply lock.
 - **Backlog and drops**: when the backlog exceeds the queue size set by `WithQueueSize`, new messages are dropped and counted in `Status().Dropped`. Backlog never delays heartbeats or ACKs.
 - **Deduplication** is up to the application. Redeliveries reach the handler. Prefer `Message.UID`, then fall back to `Message.ID`. Skip empty and `"0"` keys. Scope keys to the bot and chat, and bound the retention window. See the [batch example](metadata_test.go).
 
@@ -378,7 +395,7 @@ The upload buffer limit must be nonnegative. Other durations and limits must be 
 | `*ProtocolError` | The server rejected the operation. Check `Code` and `Command`. The error string omits the server's diagnostic `Message`, which may contain private data. `CodeAuthFailed` means the credentials are wrong. |
 | `*MediaHTTPError` | An upload or download returned a non-200 HTTP status. Check `Operation` and `HTTPStatus`. The SDK discards the response body and server status text. |
 | `ErrClosed` | `Run` has returned. The error also wraps the reason it exited. |
-| `ErrNotReplyable` | The client did not receive the message or the callback had no request ID. |
+| `ErrNotReplyable` | The callback is unbound, its message was replaced, or the callback had no request ID. |
 | `ErrAlreadyStarted` | `Run` was called more than once on the same `Client`. |
 
 Use `errors.Is` to check the `Err…` sentinels and `errors.AsType[*youdubot.ProtocolError](err)` to inspect server errors.

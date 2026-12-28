@@ -19,8 +19,8 @@ func startKB(t *testing.T, next http.HandlerFunc) (harness, *youdubot.KnowledgeB
 		}
 	}, queryHandler(t, next))
 	rec := newRecorder()
-	h := start(t, server, rec)
-	reader, err := h.client.KnowledgeBase(receive(t, h.ctx, rec.messages))
+	h := start(t, server, rec.handlers())
+	reader, err := receive(t, h.ctx, rec.messages).KnowledgeBase()
 	require.NoError(t, err)
 	return h, reader
 }
@@ -39,20 +39,13 @@ func TestKnowledgeBaseIdentity(t *testing.T) {
 		s.drain()
 	}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected HTTP request") })
 	rec := newRecorder()
-	h := start(t, server, rec)
-	other := newClient(t, server)
-	for _, m := range []*youdubot.Message{nil, {Sender: youdubot.Sender{UserID: "123"}}} {
-		_, err := h.client.KnowledgeBase(m)
-		assert.ErrorIs(t, err, youdubot.ErrUntrustedSender)
-	}
+	h := start(t, server, rec.handlers())
 	for range 4 {
-		m := receive(t, h.ctx, rec.messages)
-		_, err := other.KnowledgeBase(m)
-		assert.ErrorIs(t, err, youdubot.ErrUntrustedSender)
-		if m.Sender.UserID == "9007199254740993" {
-			m.Sender.UserID = "123"
+		in := receive(t, h.ctx, rec.messages)
+		if in.Message.Sender.UserID == "9007199254740993" {
+			in.Message.Sender.UserID = "123"
 		}
-		_, err = h.client.KnowledgeBase(m)
+		_, err := in.KnowledgeBase()
 		assert.ErrorIs(t, err, youdubot.ErrUntrustedSender)
 	}
 }

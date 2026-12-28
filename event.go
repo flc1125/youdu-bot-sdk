@@ -24,7 +24,7 @@ const (
 	EventSessionDestroy EventType = "session_destroy"
 )
 
-// Event is a session event delivered to [EventHandler.HandleEvent].
+// Event is a session event delivered to [Handlers.Event].
 type Event struct {
 	// Type identifies the kind of event.
 	Type EventType

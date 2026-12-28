@@ -126,9 +126,18 @@ type Message struct {
 	Raw json.RawMessage
 
 	reqID string
+	// replyChat retains the original explicit route for follow-up sends.
+	replyChat Chat
 	// replying serializes replies to this message: replies reuse the callback's reqId, so ACKs can only be
 	// matched in send order.
 	replying chan struct{}
+}
+
+// Only a route supplied by the callback can authorize a follow-up send.
+// Legacy defaults and edits to the exported Chat must not redirect it.
+func (m *Message) hasReplyChat() bool {
+	chat := m.replyChat
+	return chat == m.Chat && chat.validate() == nil && chat.ID != "0" && strings.TrimSpace(chat.ID) == chat.ID
 }
 
 func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
@@ -144,9 +153,6 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
 	} else if err := json.Unmarshal(body.ChatType, &chat.Type); err != nil {
 		chat.Type = ""
 	}
-	if chat.ID == "" && chat.Type == ChatSingle {
-		chat.ID = string(body.From.UserID)
-	}
 	pushed := body.Pushed()
 	m := &Message{
 		ID:   string(body.MsgID),
@@ -161,6 +167,12 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
 		Raw:      f.Body,
 		reqID:    f.Headers.ReqID,
 		replying: make(chan struct{}, 1),
+	}
+	if len(body.ChatType) != 0 {
+		m.replyChat = chat
+	}
+	if chat.ID == "" && chat.Type == ChatSingle {
+		m.Chat.ID = m.Sender.UserID
 	}
 	decoded := &body.Raw.Decoded
 	if wire.IsRevoke(body.MsgType) || wire.IsRevoke(decoded.MsgType) || wire.IsRevoke(pushed.MsgType) {

@@ -403,7 +403,7 @@ func TestAuthenticationRetriesInvalidACKs(t *testing.T) {
 		assert.ErrorContains(t, status.LastError, want)
 	}
 	require.NoError(t, client.WaitReady(h.ctx))
-	assert.Equal(t, youdubot.Status{Ready: true, BotGID: "72"}, client.Status())
+	assert.Equal(t, youdubot.Status{State: youdubot.StateReady, Ready: true, BotGID: "72"}, client.Status())
 }
 
 func TestAuthenticationBuffersCallbacksUpToQueueLimit(t *testing.T) {

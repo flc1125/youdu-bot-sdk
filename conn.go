@@ -31,24 +31,28 @@ func (cn *conn) close(cause error) {
 }
 
 // roundTrip sends a request and waits for its ACK. timeout covers both the write and the wait.
-func (cn *conn) roundTrip(ctx context.Context, cmd, reqID string, body wire.Outbound, timeout time.Duration) error {
+func (cn *conn) roundTrip(ctx context.Context, cmd, reqID string, body wire.Outbound, timeout time.Duration) (DeliveryResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return err
+		return DeliveryResult{}, err
 	}
+	result := DeliveryResult{Command: cmd, RequestID: reqID}
 	w := cn.acks.expect(reqID)
 	req := wire.Request{Cmd: cmd, Headers: wire.Headers{ReqID: reqID, Token: cn.token}, Body: body}
 	if err := wsjson.Write(ctx, cn.ws, req); err != nil {
-		cn.acks.abandon(w, false)
+		f, received := cn.acks.abandon(w, false)
 		err = deliveryUnknown(cmd, err)
 		cn.close(err)
-		return err
+		if received {
+			return result.acknowledged(f)
+		}
+		return result, err
 	}
 	var cause error
 	select {
 	case f := <-w.ack:
-		return ackError(cmd, f)
+		return result.acknowledged(f)
 	case <-ctx.Done():
 		cause = ctx.Err()
 	case <-cn.ctx.Done():
@@ -56,9 +60,9 @@ func (cn *conn) roundTrip(ctx context.Context, cmd, reqID string, body wire.Outb
 	}
 	// Replies reuse the callback's reqId. Keep track of the pending ACK before allowing reuse.
 	if f, ok := cn.acks.abandon(w, cmd == wire.CmdRespond); ok {
-		return ackError(cmd, f)
+		return result.acknowledged(f)
 	}
-	return deliveryUnknown(cmd, cause)
+	return result, deliveryUnknown(cmd, cause)
 }
 
 func (c *Client) connect(ctx context.Context, prev identity) (*conn, []wire.Frame, error) {

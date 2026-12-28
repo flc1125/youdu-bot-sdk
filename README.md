@@ -18,6 +18,7 @@ A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 - Receive single and group chat messages over a long-lived WebSocket connection, with native `@` mention detection in groups
 - Read quoted replies, merged chat records, mixed attachments and revocation notices
 - Reply to messages, and send text and media to single or group chats
+- Inspect delivery acknowledgments, opt into a fallback for expired replies, and split long text into ordered parts
 - Upload and download images, files, voice messages and videos
 - Receive session events, such as the bot joining a group or a group being renamed
 - Authentication, heartbeats, reconnects and delivery ACKs are handled for you
@@ -151,9 +152,60 @@ Each forwarded entry has its own sender, time, text and attachment summaries. It
 err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 ```
 
-Use `SingleChat(userID)` for a single chat and `GroupChat(chatID)` for a group chat. The chat type must be explicit; otherwise the server treats a group ID as a user ID.
+Use `SingleChat(userID)` for a single chat and `GroupChat(chatID)` for a group chat. Always specify the chat type so that a group ID cannot be interpreted as a user ID.
 
 While no connection is ready, `Send`, `Reply`, `Upload` and `Download` wait for the connection to recover until `ctx` is done.
+
+### Delivery results and expired replies
+
+`Send` and `Reply` still make a single attempt. Use `SendWithResult` or `ReplyWithResult` to inspect the request and its acknowledgment (ACK). All four methods use the same error semantics.
+
+```go
+result, err := client.SendWithResult(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
+if errors.Is(err, youdubot.ErrDeliveryUnknown) {
+	return fmt.Errorf("check delivery of request %s before retrying: %w", result.RequestID, err)
+}
+if err != nil {
+	return err
+}
+fmt.Println(result.Command, result.MessageID)
+```
+
+| Outcome | `DeliveryResult` | Error |
+| --- | --- | --- |
+| Server accepted the request | `*AckCode == 0` | `nil` |
+| Server rejected the request | `*AckCode != 0` | `*ProtocolError` |
+| Write attempted without a conclusive ACK | `RequestID` set, `AckCode == nil` | Wraps `ErrDeliveryUnknown` |
+| No write attempted | Zero value | Validation, connection or context error |
+
+`RequestID` correlates requests and ACKs. Multiple replies can share one callback request ID. `MessageID` and `MessageUID` come only from `body.msgId` and `body.msgUid` in a successful ACK. Both may be empty. The result omits credentials and the raw frame. Acceptance does not guarantee that the recipient has read the message.
+
+To allow **one direct send** after an explicit `1202` (`CodeContextMissing`) reply rejection, call `ReplyWithFallback` inside the handler.
+
+```go
+result, err := client.ReplyWithFallback(ctx, m, youdubot.Text("Report ready"))
+if err != nil {
+	return err
+}
+fmt.Println(result.Command) // respond_msg for a reply, send_msg for a fallback
+```
+
+The callback must explicitly supply a single or group chat and a nonempty, nonzero ID without surrounding whitespace. Changing `m.Chat` disables the fallback. If the route is unavailable, the original rejection is returned. Timeouts, disconnects and other rejection codes never trigger a resend. If both attempts fail, `*FallbackError` exposes `Reply` and `Send`. Unwrapping it inspects the final send error.
+
+### Long text
+
+Use `SendTextParts` to send a sequence or `ReplyTextParts` to reply with the first part and send the rest directly to the same chat. The latter checks the original route before the first write using the same rules as `ReplyWithFallback`. It holds the reply lock for the sequence and never falls back. Each part waits for the preceding ACK.
+
+```go
+progress, err := client.ReplyTextParts(ctx, m, report, 0)
+if err != nil {
+	return fmt.Errorf("confirmed %d parts, failed part %d: %w", progress.Confirmed, progress.FailedPart, err)
+}
+```
+
+`FailedPart` is one-based and stays zero on success or a preflight failure. On `ErrDeliveryUnknown` the failed part may have arrived. Check it before retrying. Later parts are never sent after an error.
+
+`SplitText(report, limit)` previews the exact parts. A zero limit uses `DefaultTextLimit` (4,000 UTF-16 code units), the reference plugin's setting. Adjust it for your server. The splitter prefers paragraphs, newlines and whitespace near the end of a part, preserves all whitespace and keeps Unicode code points intact. It rejects invalid UTF-8, negative limits and limits too small for a single code point.
 
 ### Media
 
@@ -202,6 +254,8 @@ func (b *bot) HandleEvent(ctx context.Context, e *youdubot.Event) {
 `WaitReady` waits for the first authentication to complete. Call it at startup to catch address, credential or certificate problems early. `Status` reports readiness, the bot's user ID, its current owner's user ID, the most recent connection error and the number of callbacks dropped due to backlog.
 
 `Status().OwnerGID` comes from the current authentication. It is empty while disconnected or when the server omits the owner or returns zero. Require a nonempty owner ID before comparing it to `m.Sender.UserID` for owner-only actions.
+
+`Status().State` distinguishes `StateIdle`, `StateConnecting` (including authentication), `StateReady`, `StateRetryWait` and `StateStopped`. During retry wait, `NextRetryAt` gives the scheduled reconnect time. It is zero in all other states. `RetryCount` is one-based while waiting or retrying and resets on successful authentication or shutdown. Reading a snapshot requires no subscription.
 
 ```go
 if err := client.WaitReady(ctx); err != nil {

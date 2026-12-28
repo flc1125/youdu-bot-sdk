@@ -29,11 +29,34 @@ type Client struct {
 	exitErr error // non-nil after Run returns
 	conn    *conn // the current authenticated connection
 	status  Status
-	changed chan struct{} // closed and replaced on every state change
+	changed chan struct{} // wakes callers when the connection changes or Run stops
 }
+
+// ConnectionState describes the current phase of [Client.Run].
+type ConnectionState string
+
+const (
+	// StateIdle means Run has not started.
+	StateIdle ConnectionState = "idle"
+	// StateConnecting includes dialing and authenticating, including retries.
+	StateConnecting ConnectionState = "connecting"
+	// StateReady means the current connection is authenticated.
+	StateReady ConnectionState = "ready"
+	// StateRetryWait means the client is waiting before reconnecting.
+	StateRetryWait ConnectionState = "retry_wait"
+	// StateStopped means the connection loop has ended.
+	StateStopped ConnectionState = "stopped"
+)
 
 // Status is a snapshot of the client state.
 type Status struct {
+	// State describes the current connection phase.
+	State ConnectionState
+	// RetryCount is the one-based number of the scheduled or active retry
+	// since the last authentication. It is zero otherwise.
+	RetryCount int
+	// NextRetryAt is the scheduled reconnect time, or zero outside StateRetryWait.
+	NextRetryAt time.Time
 	// Ready reports whether the client currently has an authenticated connection.
 	Ready bool
 	// BotGID is the bot's user ID in the organization, from the most recent authentication.
@@ -101,6 +124,7 @@ func (c *Client) Run(ctx context.Context, h Handler) (runErr error) {
 	defer func() {
 		c.mu.Lock()
 		c.conn, c.exitErr = nil, runErr
+		c.status.RetryCount = 0
 		c.notifyLocked()
 		c.mu.Unlock()
 		cancelHandlers()
@@ -136,7 +160,7 @@ func (c *Client) Run(ctx context.Context, h Handler) (runErr error) {
 		delay := c.backoff(attempt)
 		attempt = min(attempt+1, fastRetries)
 		c.log.Warn("youdubot: disconnected", "error", err, "retry_in", delay)
-		if err := sleep(ctx, delay); err != nil {
+		if err := c.waitRetry(ctx, delay); err != nil {
 			return err
 		}
 	}
@@ -155,8 +179,18 @@ func (c *Client) Status() Status {
 	defer c.mu.Unlock()
 	s := c.status
 	s.Ready = c.conn != nil && c.conn.ctx.Err() == nil
-	if s.Ready {
+	switch {
+	case !c.started:
+		s.State = StateIdle
+	case c.exitErr != nil:
+		s.State = StateStopped
+	case s.Ready:
+		s.State = StateReady
 		s.OwnerGID = c.conn.ownerGID
+	case !s.NextRetryAt.IsZero():
+		s.State = StateRetryWait
+	default:
+		s.State = StateConnecting
 	}
 	return s
 }
@@ -187,6 +221,7 @@ func (c *Client) setConn(cn *conn, err error) {
 	c.conn = cn
 	if cn != nil {
 		c.status.BotGID = string(cn.gid)
+		c.status.RetryCount = 0
 		c.status.LastError = nil
 	} else if err != nil {
 		c.status.LastError = err
@@ -213,8 +248,20 @@ type identity struct {
 	ownerGID string
 }
 
-func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
+func (c *Client) waitRetry(ctx context.Context, d time.Duration) error {
+	deadline := time.Now().Add(d)
+	c.mu.Lock()
+	// Count retries since authentication independently of the capped backoff
+	// index, which can span multiple short-lived sessions.
+	c.status.RetryCount++
+	c.status.NextRetryAt = deadline
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.status.NextRetryAt = time.Time{}
+		c.mu.Unlock()
+	}()
+	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

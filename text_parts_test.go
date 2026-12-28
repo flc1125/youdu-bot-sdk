@@ -1,0 +1,255 @@
+package youdubot_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	youdubot "github.com/flc1125/youdu-bot-sdk"
+)
+
+func TestSplitText(t *testing.T) {
+	t.Parallel()
+	full := strings.Repeat("汉", 4000)
+	for _, tc := range []struct {
+		input string
+		limit int
+		want  []string
+	}{
+		{"", 0, []string{""}},
+		{full[3:], 0, []string{full[3:]}},
+		{full, 0, []string{full}},
+		{full + "字", 0, []string{full, "字"}},
+		{full[3:] + "😀!", 0, []string{full[3:], "😀!"}},
+		{"😀😀a", 2, []string{"😀", "😀", "a"}},
+		{"abcdef\n\nA B", 10, []string{"abcdef\n\n", "A B"}},
+		{"abcdef\nA B ", 10, []string{"abcdef\n", "A B "}},
+		{"abcdef\txyz  ", 10, []string{"abcdef\t", "xyz  "}},
+		{" a  b   ", 3, []string{" a ", " b ", "  "}},
+		{"\n xyzabcdef", 10, []string{"\n xyzabcde", "f"}},
+		{strings.Repeat(full, 8), 0, []string{full, full, full, full, full, full, full, full}},
+	} {
+		parts, err := youdubot.SplitText(tc.input, tc.limit)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, parts)
+		assert.Equal(t, tc.input, strings.Join(parts, ""))
+		limit := tc.limit
+		if limit == 0 {
+			limit = 4000
+		}
+		for _, part := range parts {
+			assert.True(t, utf8.ValidString(part))
+			assert.LessOrEqual(t, len(utf16.Encode([]rune(part))), limit)
+		}
+	}
+	for _, tc := range []struct {
+		input string
+		limit int
+	}{
+		{"x", -1}, {"a😀", 1}, {"\xff", 5},
+	} {
+		parts, err := youdubot.SplitText(tc.input, tc.limit)
+		require.Error(t, err)
+		assert.Nil(t, parts)
+	}
+}
+
+func TestSendTextParts(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"send", "reply", "reject", "timeout", "cancel"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkTextParts(t, name)
+		})
+	}
+}
+
+func checkTextParts(t *testing.T, name string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("source", textMessage) {
+			return
+		}
+		ids := map[string]bool{}
+		for i, part := range []string{"😀", "  ", "ab"} {
+			frame, ok := s.read()
+			if !ok {
+				return
+			}
+			assert.False(t, ids[frame.Headers.ReqID])
+			ids[frame.Headers.ReqID] = true
+			assert.Equal(t, map[string]any{"content": part}, frame.Body["text"])
+			if i == 0 && name != "send" {
+				assert.Equal(t, "respond_msg", frame.Cmd)
+				assert.Equal(t, "source", frame.Headers.ReqID)
+				assert.NotContains(t, frame.Body, "chatId")
+				assert.NotContains(t, frame.Body, "chatType")
+			} else {
+				assert.Equal(t, "send_msg", frame.Cmd)
+				assert.Regexp(t, `^send_msg_`, frame.Headers.ReqID)
+				assert.Equal(t, "{group}", frame.Body["chatId"])
+				assert.Equal(t, "group", frame.Body["chatType"])
+			}
+			if i == 1 && name != "send" && name != "reply" {
+				switch name {
+				case "reject":
+					s.ack(frame, 403, nil)
+				case "cancel":
+					cancel()
+				}
+				break
+			}
+			if !s.ack(frame, 0, nil) {
+				return
+			}
+		}
+		s.confirmBarrier()
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec, youdubot.WithAckTimeout(300*time.Millisecond))
+	m := receive(t, h.ctx, rec.messages)
+	var progress youdubot.TextPartsResult
+	var err error
+	if name == "send" {
+		progress, err = h.client.SendTextParts(ctx, m.Chat, "😀  ab", 2)
+	} else {
+		progress, err = h.client.ReplyTextParts(ctx, m, "😀  ab", 2)
+	}
+	switch name {
+	case "send", "reply":
+		require.NoError(t, err)
+		assert.Equal(t, youdubot.TextPartsResult{Confirmed: 3}, progress)
+	case "reject":
+		perr, ok := errors.AsType[*youdubot.ProtocolError](err)
+		require.True(t, ok)
+		assert.Equal(t, 403, perr.Code)
+	case "timeout":
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+	case "cancel":
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+	}
+	if err != nil {
+		assert.Equal(t, youdubot.TextPartsResult{Confirmed: 1, FailedPart: 2}, progress)
+	}
+	require.NoError(t, h.client.Send(h.ctx, youdubot.SingleChat("barrier"), youdubot.Text("done")))
+}
+
+func TestTextPartsPreflight(t *testing.T) {
+	t.Parallel()
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("cb", `{"chatType":"channel","chatId":"42"}`) && s.message("good", textMessage) {
+			s.confirmBarrier()
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec)
+	// Different chats may arrive in either order.
+	a, b := receive(t, h.ctx, rec.messages), receive(t, h.ctx, rec.messages)
+	if a.Chat.Type == youdubot.ChatGroup {
+		a, b = b, a
+	}
+	result, err := h.client.ReplyTextParts(h.ctx, a, "abc", 2)
+	require.Error(t, err)
+	assert.Empty(t, result)
+	result, err = h.client.ReplyTextParts(h.ctx, b, "ab😀", 1)
+	require.Error(t, err)
+	assert.Empty(t, result)
+	result, err = h.client.ReplyTextParts(h.ctx, nil, "ok", 1)
+	require.ErrorIs(t, err, youdubot.ErrNotReplyable)
+	assert.Empty(t, result)
+	result, err = h.client.SendTextParts(h.ctx, a.Chat, "abc", 1)
+	require.Error(t, err)
+	assert.Empty(t, result)
+	result, err = h.client.SendTextParts(h.ctx, b.Chat, "   ", 1)
+	require.Error(t, err)
+	assert.Empty(t, result)
+	canceled, cancel := context.WithCancel(h.ctx)
+	cancel()
+	result, err = h.client.SendTextParts(canceled, b.Chat, "abc", 2)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, result)
+	result, err = h.client.ReplyTextParts(canceled, b, "abc", 2)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, result)
+	require.NoError(t, h.client.Send(h.ctx, youdubot.SingleChat("barrier"), youdubot.Text("done")))
+}
+
+func TestLongTextRemainsOptIn(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("汉", 4001)
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("cb", textMessage) {
+			return
+		}
+		for _, cmd := range []string{"send_msg", "respond_msg"} {
+			frame, ok := s.read()
+			if !ok || !s.ack(frame, 0, nil) {
+				return
+			}
+			assert.Equal(t, cmd, frame.Cmd)
+			assert.Equal(t, map[string]any{"content": long}, frame.Body["text"])
+		}
+		s.confirmBarrier()
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec)
+	m := receive(t, h.ctx, rec.messages)
+	require.NoError(t, h.client.Send(h.ctx, m.Chat, youdubot.Text(long)))
+	require.NoError(t, h.client.Reply(h.ctx, m, youdubot.Text(long)))
+	require.NoError(t, h.client.Send(h.ctx, youdubot.SingleChat("barrier"), youdubot.Text("done")))
+}
+
+func TestReplyPartsHoldReplyLock(t *testing.T) {
+	t.Parallel()
+	second := make(chan struct{})
+	release, unblock := context.WithCancel(t.Context())
+	defer unblock()
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("cb", textMessage) {
+			return
+		}
+		first, ok := s.read()
+		if !ok || !s.ack(first, 0, nil) {
+			return
+		}
+		next, ok := s.read()
+		if !ok {
+			return
+		}
+		close(second)
+		<-release.Done()
+		if s.ack(next, 0, nil) {
+			s.confirmBarrier()
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec)
+	m := receive(t, h.ctx, rec.messages)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.client.ReplyTextParts(h.ctx, m, "ab", 1)
+		done <- err
+	}()
+	receive(t, h.ctx, second)
+	ctx, cancel := context.WithTimeout(h.ctx, 100*time.Millisecond)
+	defer cancel()
+	// The first reply ACK arrived, but the continuation is still pending.
+	result, err := h.client.ReplyTextParts(ctx, m, "cd", 1)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+	assert.Empty(t, result)
+	unblock()
+	require.NoError(t, receive(t, h.ctx, done))
+	require.NoError(t, h.client.Send(h.ctx, youdubot.SingleChat("barrier"), youdubot.Text("done")))
+}

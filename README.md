@@ -29,15 +29,40 @@ A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 
 ## 📦 Installation
 
+Requires Go 1.26 or later. The package name is `youdubot`. To install the latest tagged release, use the following command and follow the README for that tag.
+
 ```sh
-go get github.com/flc1125/youdu-bot-sdk
+go get github.com/flc1125/youdu-bot-sdk@latest
 ```
 
-Requires Go 1.26 or later. The package name is `youdubot`.
+The examples below use the development API on `main`. To try them before upgrading your application, install this version in a separate module.
+
+```sh
+go get github.com/flc1125/youdu-bot-sdk@main
+```
+
+The [v0.2.0 API](https://github.com/flc1125/youdu-bot-sdk/blob/v0.2.0/README.md) has different handler and send signatures. See the [migration guide](MIGRATING.md) when upgrading from v0.2.0 or an earlier snapshot of `main`.
 
 <a name="quick-start"></a>
 
 ## 🚀 Quick start
+
+Set `YOUDU_HOST`, `YOUDU_BOT_ID` and `YOUDU_BOT_SECRET` for a test bot. See the [Youdu help center](https://youdu.cn/doc) for how to get a Bot ID and Secret.
+
+```sh
+export YOUDU_HOST='youdu.example.com:7443'
+export YOUDU_BOT_ID='your-bot-id'
+read -rs YOUDU_BOT_SECRET && export YOUDU_BOT_SECRET
+```
+
+| Go example | What it does | Additional setup |
+| --- | --- | --- |
+| [Reply to a message](example_reply_test.go) | Reply to direct messages and group mentions. Skip revocations. | None |
+| [Send a notification](example_notify_test.go) | Authenticate, send one message and close the client. | Set `YOUDU_USER_ID` to the recipient's user ID. |
+| [Subscribe to events](example_events_test.go) | Log session updates without handling messages. | None |
+| [Read a document](example_knowledge_base_test.go) | Reply with the document title if the sender of a direct `/handbook` request has access. | Grant the bot `kb:read` and set `YOUDU_DOC_ID` to a test document ID. |
+
+To run an example in your own module, copy its file to `main.go`, change the package to `main` and rename the `Example…` function to `main`. Run `go run .` in that directory. The examples connect to the configured server and can send real messages.
 
 ### Run a bot
 
@@ -48,6 +73,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -61,38 +87,37 @@ func main() {
 	defer stop()
 
 	client, err := youdubot.New(
-		"https://youdu.example.com:7443",
+		os.Getenv("YOUDU_HOST"),
 		os.Getenv("YOUDU_BOT_ID"),
 		os.Getenv("YOUDU_BOT_SECRET"),
-		youdubot.WithLogger(slog.Default()),
 		youdubot.WithStartupTimeout(45*time.Second),
 	)
 	if err != nil {
 		slog.Error("invalid config", "error", err)
-		os.Exit(1)
+		return
 	}
 
 	err = client.Run(ctx, youdubot.Handlers{Message: onMessage})
-	slog.Info("bot stopped", "error", err)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		slog.Error("bot stopped", "error", err)
+	}
 }
 
 func onMessage(ctx context.Context, in *youdubot.Incoming) {
 	m := in.Message
 	if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
-		return // only respond to direct chats and explicit group mentions
+		return
 	}
-	if _, err := in.Reply(ctx, youdubot.Text("Got it")); err != nil {
-		slog.WarnContext(ctx, "reply failed", "error", err)
+	result, err := in.Reply(ctx, youdubot.Text("Got it"))
+	if err != nil {
+		slog.WarnContext(ctx, "reply failed", "request_id", result.RequestID, "error", err)
 	}
 }
 ```
 
-See the [Youdu help center](https://youdu.cn/doc) for how to get a Bot ID and Secret. [`examples/echo`](examples/echo) is a complete echo bot:
+To run the [echo bot](examples/echo) from a checkout of this repository, use the same environment variables.
 
 ```sh
-export YOUDU_HOST='youdu.example.com:7443'
-export YOUDU_BOT_ID='your-bot-id'
-read -rs YOUDU_BOT_SECRET && export YOUDU_BOT_SECRET
 go run ./examples/echo
 ```
 
@@ -181,25 +206,7 @@ Revocation notices in forwarded conversations, including nested entries, keep th
 
 ### Upgrading existing handlers
 
-Change the message parameter from `*youdubot.Message` to `*youdubot.Incoming` and read message fields through `m := in.Message`. Register functions or method values directly.
-
-| Previous API | Replacement |
-| --- | --- |
-| `client.Run(ctx, youdubot.HandlerFunc(fn))` | `client.Run(ctx, youdubot.Handlers{Message: fn})` |
-| `Handler` and optional `EventHandler` interfaces | `youdubot.Handlers{Message: bot.HandleMessage, Event: bot.HandleEvent}` |
-| `err := client.Send(ctx, to, content)` | `_, err := client.Send(ctx, to, content)` |
-| `client.SendWithResult(ctx, to, content)` | `client.Send(ctx, to, content)` |
-| `err := client.Reply(ctx, m, content)` | `_, err := in.Reply(ctx, content)` |
-| `client.ReplyWithResult(ctx, m, content)` | `in.Reply(ctx, content)` |
-| `client.ReplyWithFallback(ctx, m, content)` or `in.ReplyWithFallback(ctx, content)` | `in.Reply(ctx, content, youdubot.WithFallback())` |
-| `client.ReplyTextParts(ctx, m, text, limit)` | `in.ReplyTextParts(ctx, text, limit)` |
-| `client.KnowledgeBase(m)` | `in.KnowledgeBase()` |
-
-- **JSON persistence** changes for `Raw` on messages, events and knowledge base records, and for `ProtocolError.Message`. Go's `encoding/json` skips these fields on both marshal and unmarshal. The Go fields remain available. Store them separately if needed and use an explicit struct to read them from older archives. Normal message text and document Markdown still appear in JSON. Avoid logging whole records.
-- **Error strings** omit server diagnostics. Use `errors.AsType` to inspect `*MediaHTTPError` or `*ProtocolError`. See [delivery semantics and errors](#delivery-semantics-and-errors).
-- **Revocations** arrive as `MessageRevoke`, including native codes 20 and 31. Skip these notices before responding. Text, media, quotes, forwarded records and mentions are cleared. The original `Raw` may still contain revoked content. Avoid logging it.
-- **Routing** preserves explicitly unknown chat types. Passing one to `Send` fails locally. Older callbacks that omit `chatType` still default to a single chat.
-- **Attachments** use the first source with valid media IDs in this order — the media list, named media nodes, then inline elements. Matching IDs fill missing metadata. Duplicate IDs appear once and different files may share a name. No media is downloaded during parsing.
+Change the message parameter to `*youdubot.Incoming`, read fields through `in.Message` and reply through `in.Reply`. The [migration guide](MIGRATING.md) maps old calls to the current API and covers changes to JSON archives, revocations and errors.
 
 ### Sending messages
 
@@ -336,6 +343,8 @@ History covers V5 sync messages. `im.Message.Content` preserves the server strin
 
 The bot needs `kb:read`. Obtain a reader from the incoming callback. Every request carries that sender's numeric GID for the server to enforce access. Missing, invalid, modified or foreign sender identities return `ErrUntrustedSender`. Keep the reader scoped to the requesting user. A sender's permission does not establish access for everyone in a group.
 
+The [handbook example](example_knowledge_base_test.go) checks that the chat is a direct conversation with the sender before reading a document. This also skips legacy callbacks where the chat type defaults to single but the peer ID differs from the sender's ID.
+
 ```go
 func changed(ctx context.Context, in *youdubot.Incoming, docID, versionID string) (bool, error) {
 	reader, err := in.KnowledgeBase()
@@ -364,13 +373,13 @@ Use `ListWikis(ctx)`, `ListDocuments(ctx, wikiID)` and `ListVersions(ctx, docID)
 
 ### Session events
 
-Set `Handlers.Event` to receive session events. The example below subscribes only to events. When caching titles, compare `Event.Version` within the same chat to detect stale updates. Use `Event.Time` when no version is available. Missing fields have their zero values.
+Set `Handlers.Event` to receive session events. The [event-only example](example_events_test.go) logs the chat ID and version. When caching titles, compare `Event.Version` within the same chat to detect stale updates. Use `Event.Time` when no version is available. Missing fields have their zero values.
 
 ```go
 return client.Run(ctx, youdubot.Handlers{
 	Event: func(ctx context.Context, e *youdubot.Event) {
 		if e.Type == youdubot.EventSessionUpdate {
-			slog.InfoContext(ctx, "group renamed", "chat_id", e.Chat.ID, "title", e.Title)
+			slog.InfoContext(ctx, "session updated", "chat_id", e.Chat.ID, "version", e.Version)
 		}
 	},
 })
@@ -469,6 +478,8 @@ make test
 
 Run `make test-coverage` to write a local coverage report to `coverage.out`.
 GitHub Actions uploads the Go 1.27 report to Codecov.
+
+The four quick-start examples compile with the test suite. Run `go test -race -run '^TestExample' .` to exercise their handlers and notification code offline.
 
 Tests run against a local fake Youdu server and need no real environment. To verify authentication against a real server, set the three environment variables above and run:
 

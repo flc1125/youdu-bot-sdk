@@ -48,4 +48,14 @@
 //		return err
 //	}
 //	err = client.Send(ctx, youdubot.SingleChat(userID), media)
+//
+// # Read-only queries
+//
+// [Client.ListSessions] and [Client.ListMessages] read V5 data visible to the
+// bot. Check the requester's access before sharing it. [Client.SessionPages]
+// and [Client.MessagePages] follow the server's pagination tokens.
+//
+// [Client.KnowledgeBase] binds document and revision reads to the original
+// callback sender. Keep the reader within that sender's request. Queries use
+// separate V5 authentication and never require the Youdu CLI at runtime.
 package youdubot

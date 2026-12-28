@@ -1,0 +1,44 @@
+// Package kb holds read-only knowledge base results. Obtain a reader with
+// the parent youdubot package's Client.KnowledgeBase from a trusted callback.
+package kb
+
+import "encoding/json"
+
+// Wiki describes an accessible knowledge base space.
+type Wiki struct {
+	ID   string
+	Name string
+	// Raw preserves the complete record, including deployment-specific fields.
+	Raw json.RawMessage
+}
+
+// Document describes one entry in a flat document listing.
+type Document struct {
+	ID    string
+	Title string
+	Path  string
+	Raw   json.RawMessage
+}
+
+// Version describes a historical revision. Raw preserves the server's metadata.
+type Version struct {
+	ID  string
+	Raw json.RawMessage
+}
+
+// Content contains the Markdown returned for a document or a specific revision.
+type Content struct {
+	DocID     string
+	VersionID string
+	Title     string
+	Markdown  string
+	Raw       json.RawMessage
+}
+
+// ReadResult is one requested document in a batch. Failed items have an
+// empty Document and a non-nil Err.
+type ReadResult struct {
+	DocID    string
+	Document Content
+	Err      error
+}

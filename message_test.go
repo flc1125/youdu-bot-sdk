@@ -19,7 +19,7 @@ func callback(body string) wire.Frame {
 func TestParseTextMessage(t *testing.T) {
 	t.Parallel()
 
-	m, err := parseMessage(callback(`{
+	m, route, err := parseMessage(callback(`{
 		"msgId":"m-1","chatType":"group","chatId":"{g}","msgType":"text","createTime":1760000000000,
 		"from":{"userId":9007199254740993,"account":"demo","name":"Test User"},
 		"text":{"content":"hello"},"raw":{"decoded":{"atUser":[71]}}}`), "71")
@@ -31,13 +31,13 @@ func TestParseTextMessage(t *testing.T) {
 	assert.Equal(t, "hello", m.Text)
 	assert.True(t, m.Mentioned)
 	assert.Equal(t, time.UnixMilli(1760000000000), m.Time)
-	assert.Equal(t, "cb-1", m.reqID)
+	assert.Equal(t, m.Chat, route)
 }
 
 func TestParseMediaMessage(t *testing.T) {
 	t.Parallel()
 
-	m, err := parseMessage(callback(`{
+	m, _, err := parseMessage(callback(`{
 		"msgId":"m-2","chatType":"single","msgType":"image","from":{"userId":"42"},
 		"media":[{"mediaId":"img-1","name":"a.png","size":"2048","width":10,"height":20},{"name":"no-id"}]}`), "")
 	require.NoError(t, err)
@@ -45,12 +45,12 @@ func TestParseMediaMessage(t *testing.T) {
 	assert.Equal(t, SingleChat("42"), m.Chat, "single chats without chatId use the sender ID")
 	assert.Equal(t, []Media{{Kind: MediaImage, ID: "img-1", Name: "a.png", Size: 2048, Width: 10, Height: 20}}, m.Media)
 
-	m, err = parseMessage(callback(`{"chatId":"42","file":{"mediaId":"f-1","name":"r.pdf"}}`), "")
+	m, _, err = parseMessage(callback(`{"chatId":"42","file":{"mediaId":"f-1","name":"r.pdf"}}`), "")
 	require.NoError(t, err)
 	assert.Equal(t, MessageFile, m.Type, "msgType is inferred from the attachments when missing")
 	assert.Equal(t, []Media{{Kind: MediaFile, ID: "f-1", Name: "r.pdf"}}, m.Media)
 
-	m, err = parseMessage(callback(`{"chatId":"42","msgType":"Sticker","media":[{"mediaId":"x"}]}`), "")
+	m, _, err = parseMessage(callback(`{"chatId":"42","msgType":"Sticker","media":[{"mediaId":"x"}]}`), "")
 	require.NoError(t, err)
 	assert.Equal(t, MessageType("sticker"), m.Type, "unknown types are kept as is")
 	assert.Equal(t, MediaFile, m.Media[0].Kind)
@@ -59,11 +59,11 @@ func TestParseMediaMessage(t *testing.T) {
 func TestGroupMentionFailsClosedWithoutGID(t *testing.T) {
 	t.Parallel()
 
-	m, err := parseMessage(callback(`{"chatType":"group","chatId":"g","raw":{"decoded":{"atUser":[""]}}}`), "")
+	m, _, err := parseMessage(callback(`{"chatType":"group","chatId":"g","raw":{"decoded":{"atUser":[""]}}}`), "")
 	require.NoError(t, err)
 	assert.False(t, m.Mentioned)
 
-	m, err = parseMessage(callback(`{"chatType":"single","chatId":"71","raw":{"decoded":{"atUser":[71]}}}`), "71")
+	m, _, err = parseMessage(callback(`{"chatType":"single","chatId":"71","raw":{"decoded":{"atUser":[71]}}}`), "71")
 	require.NoError(t, err)
 	assert.False(t, m.Mentioned, "only group messages can mention the bot")
 }

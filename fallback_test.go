@@ -129,22 +129,22 @@ func checkFallback(t *testing.T, chat youdubot.Chat, tc fallbackCase) {
 	defer cancel()
 	server := newFakeServer(t, func(s fakeSocket) { tc.serve(s, chat, cancel) }, nil)
 	rec := newRecorder()
-	h := start(t, server, rec, youdubot.WithAckTimeout(250*time.Millisecond))
-	m := receive(t, h.ctx, rec.messages)
+	h := start(t, server, rec.handlers(), youdubot.WithAckTimeout(250*time.Millisecond))
+	in := receive(t, h.ctx, rec.messages)
 	if tc.changeChat {
-		m.Chat = youdubot.SingleChat("elsewhere")
+		in.Message.Chat = youdubot.SingleChat("elsewhere")
 	}
 	content := youdubot.Media{Kind: youdubot.MediaImage, ID: "picture"}
 	var result youdubot.DeliveryResult
 	if tc.disabled {
-		err = h.client.Reply(ctx, m, content)
+		result, err = in.Reply(ctx, content)
 	} else {
-		result, err = h.client.ReplyWithFallback(ctx, m, content)
+		result, err = in.ReplyWithFallback(ctx, content)
 	}
 	if tc.fallback {
 		assert.Equal(t, "send_msg", result.Command)
 		assert.NotEqual(t, "cb", result.RequestID)
-	} else if !tc.disabled {
+	} else {
 		assert.Equal(t, "respond_msg", result.Command)
 		assert.Equal(t, "cb", result.RequestID)
 	}

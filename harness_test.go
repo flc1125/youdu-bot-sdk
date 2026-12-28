@@ -141,18 +141,22 @@ func newFakeServer(t *testing.T, socket func(fakeSocket), media http.HandlerFunc
 	return fs
 }
 
-// recorder is a Handler that forwards callbacks to channels.
+// recorder forwards callbacks to channels.
 type recorder struct {
-	messages chan *youdubot.Message
+	messages chan *youdubot.Incoming
 	events   chan *youdubot.Event
 }
 
 func newRecorder() recorder {
-	return recorder{messages: make(chan *youdubot.Message, 16), events: make(chan *youdubot.Event, 16)}
+	return recorder{messages: make(chan *youdubot.Incoming, 16), events: make(chan *youdubot.Event, 16)}
 }
 
-func (r recorder) HandleMessage(_ context.Context, m *youdubot.Message) { r.messages <- m }
-func (r recorder) HandleEvent(_ context.Context, e *youdubot.Event)     { r.events <- e }
+func (r recorder) handlers() youdubot.Handlers {
+	return youdubot.Handlers{
+		Message: func(_ context.Context, in *youdubot.Incoming) { r.messages <- in },
+		Event:   func(_ context.Context, e *youdubot.Event) { r.events <- e },
+	}
+}
 
 func receive[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
 	t.Helper()
@@ -172,7 +176,7 @@ type harness struct {
 }
 
 // start creates a client and runs it in the background until the test ends.
-func start(t *testing.T, server *fakeServer, h youdubot.Handler, opts ...youdubot.Option) harness {
+func start(t *testing.T, server *fakeServer, h youdubot.Handlers, opts ...youdubot.Option) harness {
 	t.Helper()
 	return run(t, newClient(t, server, opts...), h)
 }
@@ -191,7 +195,7 @@ func newClient(t *testing.T, server *fakeServer, opts ...youdubot.Option) *youdu
 	return client
 }
 
-func run(t *testing.T, client *youdubot.Client, h youdubot.Handler) harness {
+func run(t *testing.T, client *youdubot.Client, h youdubot.Handlers) harness {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	result := make(chan error, 1)

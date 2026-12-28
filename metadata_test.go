@@ -25,13 +25,13 @@ func TestMessageUID(t *testing.T) {
 		}
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, rec)
+	h := start(t, server, rec.handlers())
 	for range 2 {
-		m := receive(t, h.ctx, rec.messages)
+		m := receive(t, h.ctx, rec.messages).Message
 		assert.Equal(t, "42", m.ID)
 		assert.Equal(t, "9007199254740993", m.UID)
 	}
-	m := receive(t, h.ctx, rec.messages)
+	m := receive(t, h.ctx, rec.messages).Message
 	assert.Equal(t, "0", m.ID)
 	assert.Empty(t, m.UID)
 }
@@ -107,7 +107,7 @@ func TestOwnerGID(t *testing.T) {
 		case <-s.ctx.Done():
 		}
 	}, nil)
-	h := start(t, server, newRecorder())
+	h := start(t, server, youdubot.Handlers{})
 	for i, want := range []string{"1001", "9007199254740993", "", "1002", ""} {
 		if i > 0 {
 			select {
@@ -151,7 +151,7 @@ func TestSessionEventMetadata(t *testing.T) {
 		s.drain()
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, rec)
+	h := start(t, server, rec.handlers())
 	// A different conversation may be dispatched concurrently.
 	var updates []*youdubot.Event
 	for range bodies {

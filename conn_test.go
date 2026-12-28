@@ -24,7 +24,7 @@ func TestSessionErrorOmitsServerMetadata(t *testing.T) {
 			Cmd: cmd, Headers: wire.Headers{ReqID: "private-id"},
 			Code: &code, Msg: "private detail",
 		}
-		err := new(Client).handle(new(conn), frame, nil, nil)
+		err := new(Client).handle(new(conn), frame, nil, Handlers{})
 		var rejected *ProtocolError
 		require.ErrorAs(t, err, &rejected)
 		assert.Equal(t, "session", rejected.Command)

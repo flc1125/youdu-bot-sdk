@@ -85,8 +85,8 @@ func TestMalformedMergedItem(t *testing.T) {
 		}
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, rec)
-	m := receive(t, h.ctx, rec.messages)
+	h := start(t, server, rec.handlers())
+	m := receive(t, h.ctx, rec.messages).Message
 	require.Equal(t, body, string(m.Raw))
 	require.NotNil(t, m.Merged)
 	require.Len(t, m.Merged.Items, 5)
@@ -98,7 +98,7 @@ func TestMalformedMergedItem(t *testing.T) {
 	}
 	require.Len(t, items[4].Attachments, 1)
 	assert.Equal(t, "doc.txt", items[4].Attachments[0].Name)
-	assert.Equal(t, "next", receive(t, h.ctx, rec.messages).Text)
+	assert.Equal(t, "next", receive(t, h.ctx, rec.messages).Message.Text)
 }
 
 func TestMergedLimits(t *testing.T) {

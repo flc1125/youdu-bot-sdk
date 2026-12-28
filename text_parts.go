@@ -87,20 +87,20 @@ func (c *Client) SendTextParts(ctx context.Context, to Chat, text string, limit 
 }
 
 // ReplyTextParts replies with the first part, then sends the remaining parts
-// directly to the original chat. The client must have received m with an
+// directly to the original chat. The callback must have supplied an
 // explicit, unchanged chat ID and type. It never falls back or retries a part.
 // The limit has the same meaning as in [SplitText].
-func (c *Client) ReplyTextParts(ctx context.Context, m *Message, text string, limit int) (TextPartsResult, error) {
-	if !c.canReply(m) {
+func (in *Incoming) ReplyTextParts(ctx context.Context, text string, limit int) (TextPartsResult, error) {
+	if !in.canReply() {
 		return TextPartsResult{}, ErrNotReplyable
 	}
-	if !m.hasReplyChat() {
+	if !in.hasReplyChat() {
 		return TextPartsResult{}, errors.New("youdubot: reply parts require the original chat ID and type")
 	}
-	return c.sendParts(ctx, m.replyChat, m, text, limit)
+	return in.client.sendParts(ctx, in.replyChat, in, text, limit)
 }
 
-func (c *Client) sendParts(ctx context.Context, to Chat, m *Message, text string, limit int) (TextPartsResult, error) {
+func (c *Client) sendParts(ctx context.Context, to Chat, in *Incoming, text string, limit int) (TextPartsResult, error) {
 	var progress TextPartsResult
 	if err := ctx.Err(); err != nil {
 		return progress, err
@@ -114,16 +114,16 @@ func (c *Client) sendParts(ctx context.Context, to Chat, m *Message, text string
 	if err != nil {
 		return progress, err
 	}
-	if m != nil {
-		if err := m.lockReply(ctx); err != nil {
+	if in != nil {
+		if err := in.lockReply(ctx); err != nil {
 			return progress, err
 		}
-		defer m.unlockReply()
+		defer in.unlockReply()
 	}
 	for i, part := range parts {
 		body.Text.Content = part
-		if i == 0 && m != nil {
-			_, err = c.respond(ctx, m, body)
+		if i == 0 && in != nil {
+			_, err = in.respond(ctx, body)
 		} else {
 			_, err = c.send(ctx, to, body)
 		}

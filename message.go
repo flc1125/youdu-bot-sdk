@@ -92,8 +92,8 @@ type Quote struct {
 	Media []Media
 }
 
-// Message is an incoming message delivered to [Handler.HandleMessage].
-// Pass the received Message to [Client.Reply] to reply to it.
+// Message contains the data of a received message. It can be retained
+// independently of the [Incoming] callback and its client.
 type Message struct {
 	// ID is the message identifier supplied by Youdu.
 	ID string
@@ -125,33 +125,14 @@ type Message struct {
 	// Raw is the original callback body. It may include revoked content.
 	// The encoding/json package ignores this field.
 	Raw json.RawMessage `json:"-"`
-
-	reqID string
-	// Preserve callback provenance separately from the editable public fields.
-	origin   *callbackOrigin
-	senderID string
-	// replyChat retains the original explicit route for follow-up sends.
-	replyChat Chat
-	// replying serializes replies to this message: replies reuse the callback's reqId, so ACKs can only be
-	// matched in send order.
-	replying chan struct{}
 }
 
-// A unique, non-zero-sized marker ties a callback to its receiving client
-// without keeping the client and its credentials alive in stored messages.
-type callbackOrigin byte
-
-// Only a route supplied by the callback can authorize a follow-up send.
-// Legacy defaults and edits to the exported Chat must not redirect it.
-func (m *Message) hasReplyChat() bool {
-	chat := m.replyChat
-	return chat == m.Chat && chat.validate() == nil && chat.ID != "0" && strings.TrimSpace(chat.ID) == chat.ID
-}
-
-func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
+// parseMessage returns the original explicit route separately from the
+// display chat, which may use defaults for legacy callbacks.
+func parseMessage(f wire.Frame, botGID wire.ID) (*Message, Chat, error) {
 	var body wire.Message
 	if err := json.Unmarshal(f.Body, &body); err != nil {
-		return nil, fmt.Errorf("youdubot: decode message callback: %w", err)
+		return nil, Chat{}, fmt.Errorf("youdubot: decode message callback: %w", err)
 	}
 	chat := Chat{ID: string(body.ChatID)}
 	// Legacy callbacks can omit the type. Never guess a destination for an
@@ -171,13 +152,12 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
 			Account: body.From.Account,
 			Name:    body.From.Name,
 		},
-		Time:     fromMillis(body.CreateTime),
-		Raw:      f.Body,
-		reqID:    f.Headers.ReqID,
-		replying: make(chan struct{}, 1),
+		Time: fromMillis(body.CreateTime),
+		Raw:  f.Body,
 	}
+	var route Chat
 	if len(body.ChatType) != 0 {
-		m.replyChat = chat
+		route = chat
 	}
 	if chat.ID == "" && chat.Type == ChatSingle {
 		m.Chat.ID = m.Sender.UserID
@@ -185,7 +165,7 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
 	decoded := &body.Raw.Decoded
 	if wire.IsRevoke(body.MsgType) || wire.IsRevoke(decoded.MsgType) || wire.IsRevoke(pushed.MsgType) {
 		m.Type = MessageRevoke
-		return m, nil
+		return m, route, nil
 	}
 	if chat.Type == ChatGroup {
 		m.MentionedUserIDs, m.MentionedAll = decoded.Mentions()
@@ -208,7 +188,7 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, error) {
 			m.Type = MessageType(m.Media[0].Kind)
 		}
 	}
-	return m, nil
+	return m, route, nil
 }
 
 func fromMillis(ms wire.Int) time.Time {

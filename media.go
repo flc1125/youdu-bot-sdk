@@ -90,7 +90,7 @@ func (m Media) wire() wire.Media {
 }
 
 // Upload uploads r as a file with the given kind and name. Pass the returned
-// [Media] to [Client.Send] or [Client.Reply] to send the file.
+// [Media] to [Client.Send] or [Incoming.Reply] to send the file.
 //
 // Upload waits for an authenticated connection before reading r. It streams r
 // if its length can be determined through Len or [io.Seeker]. If seeking

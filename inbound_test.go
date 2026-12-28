@@ -29,8 +29,8 @@ func replayMessage(t *testing.T, body string) *youdubot.Message {
 		}
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, rec)
-	m := receive(t, h.ctx, rec.messages)
+	h := start(t, server, rec.handlers())
+	m := receive(t, h.ctx, rec.messages).Message
 	require.Equal(t, body, string(m.Raw))
 	return m
 }
@@ -180,8 +180,8 @@ func TestUnknownChatType(t *testing.T) {
 		}
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, rec)
-	m := receive(t, h.ctx, rec.messages)
+	h := start(t, server, rec.handlers())
+	m := receive(t, h.ctx, rec.messages).Message
 	require.Equal(t, youdubot.ChatType("channel"), m.Chat.Type)
 	assert.Equal(t, youdubot.MessageType("sticker"), m.Type)
 	require.ErrorContains(t, h.client.Send(h.ctx, m.Chat, youdubot.Text("skip")), "chat type")

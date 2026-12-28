@@ -13,8 +13,8 @@ var (
 	// ErrClosed is wrapped by operations that require a connection after
 	// [Client.Run] stops. The returned error also wraps the reason Run exited.
 	ErrClosed = errors.New("youdubot: client closed")
-	// ErrNotReplyable means the client did not receive the message or the
-	// callback had no request ID.
+	// ErrNotReplyable means the callback is unbound, its message was
+	// replaced, or the server supplied no request ID.
 	ErrNotReplyable = errors.New("youdubot: message has no reply context")
 	// ErrDeliveryUnknown means the client did not receive an acknowledgment
 	// after attempting a send or reply. The message may have been delivered.
@@ -33,7 +33,7 @@ const (
 	CodeContextMissing = wire.CodeContextMissing
 )
 
-// FallbackError reports both failures from [Client.ReplyWithFallback].
+// FallbackError reports both failures from [Incoming.ReplyWithFallback].
 // Unwrapping it exposes the final send error, including [ErrDeliveryUnknown].
 type FallbackError struct {
 	// Reply is the original rejection with [CodeContextMissing].

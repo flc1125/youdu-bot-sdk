@@ -31,7 +31,6 @@ func nilArgument(arg any) bool {
 type Client struct {
 	cfg     config
 	http    *http.Client
-	origin  *callbackOrigin
 	queries queryAuth
 	log     *slog.Logger
 	backoff func(attempt int) time.Duration
@@ -107,7 +106,6 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 			// Never forward media or V5 credentials to a redirect target.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		origin:  new(callbackOrigin),
 		queries: queryAuth{gate: make(chan struct{}, 1)},
 		log:     cfg.logger,
 		backoff: retryDelay,
@@ -123,10 +121,7 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 // Run stops when ctx is done or the server rejects the credentials with
 // [CodeAuthFailed]. During shutdown, Run cancels the callback context and
 // waits for active callbacks to return. A second start returns [ErrAlreadyStarted].
-func (c *Client) Run(ctx context.Context, h Handler) (runErr error) {
-	if nilArgument(h) {
-		return errors.New("youdubot: Run requires a Handler")
-	}
+func (c *Client) Run(ctx context.Context, h Handlers) (runErr error) {
 	c.mu.Lock()
 	if c.started {
 		c.mu.Unlock()
@@ -150,7 +145,7 @@ func (c *Client) Run(ctx context.Context, h Handler) (runErr error) {
 
 	var session identity
 	for attempt := 0; ; {
-		cn, early, err := c.connect(ctx, session)
+		cn, early, err := c.connect(ctx, session, h)
 		if err == nil {
 			session = cn.identity
 			c.setConn(cn, nil)

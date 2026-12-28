@@ -10,7 +10,7 @@ import (
 )
 
 // Content is the body of an outgoing message passed to [Client.Send] or
-// [Client.Reply]. Use [Text] for text or [Media] for a stored file.
+// [Incoming.Reply]. Use [Text] for text or [Media] for a stored file.
 type Content interface {
 	outbound() (wire.Outbound, error)
 }

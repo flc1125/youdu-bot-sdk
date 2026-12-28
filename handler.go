@@ -2,27 +2,15 @@ package youdubot
 
 import "context"
 
-// Handler handles messages received by [Client.Run].
+// Handlers selects the callbacks delivered by [Client.Run]. Each function is
+// optional. Use Handlers{} for a client that only sends messages.
 //
-// Messages from the same chat are passed to the handler in arrival order.
-// Handlers must support concurrent calls for different chats. The client
-// recovers and logs panics in callbacks.
-type Handler interface {
-	// HandleMessage handles an incoming message. The context is canceled when
-	// the client shuts down.
-	HandleMessage(ctx context.Context, m *Message)
-}
-
-// HandlerFunc adapts a function to the [Handler] interface.
-type HandlerFunc func(ctx context.Context, m *Message)
-
-// HandleMessage calls f(ctx, m).
-func (f HandlerFunc) HandleMessage(ctx context.Context, m *Message) { f(ctx, m) }
-
-// EventHandler is an optional extension of [Handler] for session events.
-// Events and messages from the same chat share the same callback order.
-type EventHandler interface {
-	// HandleEvent handles an incoming session event. The context is canceled
-	// when the client shuts down.
-	HandleEvent(ctx context.Context, e *Event)
+// Messages and events from the same chat run in arrival order. Different
+// chats can run concurrently. The client recovers and logs callback panics
+// and cancels the callback context during shutdown.
+type Handlers struct {
+	// Message receives a message bound to the client that received it.
+	Message func(context.Context, *Incoming)
+	// Event receives session changes.
+	Event func(context.Context, *Event)
 }

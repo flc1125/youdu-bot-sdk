@@ -65,7 +65,7 @@ func (cn *conn) roundTrip(ctx context.Context, cmd, reqID string, body wire.Outb
 	return result, deliveryUnknown(cmd, cause)
 }
 
-func (c *Client) connect(ctx context.Context, prev identity) (*conn, []wire.Frame, error) {
+func (c *Client) connect(ctx context.Context, prev identity, h Handlers) (*conn, []wire.Frame, error) {
 	dialCtx, cancelDial := context.WithTimeout(ctx, connectTimeout)
 	ws, _, err := websocket.Dial(dialCtx, c.cfg.ep.socket, &websocket.DialOptions{HTTPClient: c.http}) //nolint:bodyclose // Dial manages the handshake response body.
 	cancelDial()
@@ -76,7 +76,7 @@ func (c *Client) connect(ctx context.Context, prev identity) (*conn, []wire.Fram
 
 	authCtx, cancelAuth := context.WithTimeout(ctx, connectTimeout)
 	defer cancelAuth()
-	id, early, err := c.authenticate(authCtx, ws, prev)
+	id, early, err := c.authenticate(authCtx, ws, prev, h)
 	if err != nil {
 		_ = ws.CloseNow()
 		return nil, nil, err
@@ -87,7 +87,7 @@ func (c *Client) connect(ctx context.Context, prev identity) (*conn, []wire.Fram
 
 // authenticate sends subscribe or reconnect and waits for the ACK. Callbacks that arrive earlier are held back,
 // because telling whether a group message mentions the bot requires the gid from the ACK.
-func (c *Client) authenticate(ctx context.Context, ws *websocket.Conn, prev identity) (identity, []wire.Frame, error) {
+func (c *Client) authenticate(ctx context.Context, ws *websocket.Conn, prev identity, h Handlers) (identity, []wire.Frame, error) {
 	device := c.cfg.device.wire()
 	cmd, body := wire.CmdSubscribe, any(wire.Subscribe{BotID: c.cfg.botID, Secret: c.cfg.secret, Device: device})
 	if prev.token != "" {
@@ -99,7 +99,7 @@ func (c *Client) authenticate(ctx context.Context, ws *websocket.Conn, prev iden
 	}
 	var early []wire.Frame
 	for {
-		f, err := c.readFrame(ctx, ws)
+		f, err := c.readFrame(ctx, ws, h)
 		if err != nil {
 			return identity{}, nil, fmt.Errorf("youdubot: await %s ACK: %w", cmd, err)
 		}
@@ -140,7 +140,7 @@ func parseAuth(cmd string, f wire.Frame, prev identity) (identity, error) {
 }
 
 // serve handles every frame on a connection until it closes, and returns the reason it closed.
-func (c *Client) serve(cn *conn, early []wire.Frame, d *dispatcher, h Handler) error {
+func (c *Client) serve(cn *conn, early []wire.Frame, d *dispatcher, h Handlers) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { c.heartbeat(cn) })
 	cn.close(c.receive(cn, early, d, h))
@@ -148,14 +148,14 @@ func (c *Client) serve(cn *conn, early []wire.Frame, d *dispatcher, h Handler) e
 	return context.Cause(cn.ctx)
 }
 
-func (c *Client) receive(cn *conn, early []wire.Frame, d *dispatcher, h Handler) error {
+func (c *Client) receive(cn *conn, early []wire.Frame, d *dispatcher, h Handlers) error {
 	for _, f := range early {
 		if err := c.handle(cn, f, d, h); err != nil {
 			return err
 		}
 	}
 	for {
-		f, err := c.readFrame(cn.ctx, cn.ws)
+		f, err := c.readFrame(cn.ctx, cn.ws, h)
 		if err != nil {
 			return fmt.Errorf("youdubot: read: %w", err)
 		}
@@ -166,29 +166,28 @@ func (c *Client) receive(cn *conn, early []wire.Frame, d *dispatcher, h Handler)
 }
 
 // handle must not block: the read loop also processes ACKs and Pongs, so callbacks are handed to the dispatcher.
-func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher, h Handler) error {
+func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher, h Handlers) error {
 	switch f.Cmd {
 	case wire.CmdMessage:
-		m, err := parseMessage(f, cn.gid)
+		m, route, err := parseMessage(f, cn.gid)
 		if err != nil {
 			c.log.Warn("youdubot: ignored malformed callback", "error", err)
 			return nil
 		}
-		m.origin, m.senderID = c.origin, m.Sender.UserID
-		if !d.submit(m.Chat, func(ctx context.Context) { h.HandleMessage(ctx, m) }) {
+		in := &Incoming{
+			Message: m, original: m, client: c, reqID: f.Headers.ReqID,
+			senderID: m.Sender.UserID, replyChat: route, replying: make(chan struct{}, 1),
+		}
+		if !d.submit(m.Chat, func(ctx context.Context) { h.Message(ctx, in) }) {
 			c.dropped(f.Cmd)
 		}
 	case wire.CmdEvent:
-		eh, ok := h.(EventHandler)
-		if !ok {
-			return nil
-		}
 		e, err := parseEvent(f)
 		if err != nil {
 			c.log.Warn("youdubot: ignored malformed callback", "error", err)
 			return nil
 		}
-		if !d.submit(e.Chat, func(ctx context.Context) { eh.HandleEvent(ctx, e) }) {
+		if !d.submit(e.Chat, func(ctx context.Context) { h.Event(ctx, e) }) {
 			c.dropped(f.Cmd)
 		}
 	default:
@@ -206,7 +205,7 @@ func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher, h Handler) error 
 }
 
 // readFrame reads the next decodable frame. A malformed frame is logged and skipped without affecting the connection.
-func (c *Client) readFrame(ctx context.Context, ws *websocket.Conn) (wire.Frame, error) {
+func (c *Client) readFrame(ctx context.Context, ws *websocket.Conn, h Handlers) (wire.Frame, error) {
 	for {
 		_, data, err := ws.Read(ctx)
 		if err != nil {
@@ -215,6 +214,11 @@ func (c *Client) readFrame(ctx context.Context, ws *websocket.Conn) (wire.Frame,
 		var f wire.Frame
 		if err := json.Unmarshal(data, &f); err != nil {
 			c.log.Warn("youdubot: ignored malformed frame", "error", err)
+			continue
+		}
+		// Ignore unregistered callbacks before they can fill either queue,
+		// including the one used while waiting for authentication.
+		if (f.Cmd == wire.CmdMessage && h.Message == nil) || (f.Cmd == wire.CmdEvent && h.Event == nil) {
 			continue
 		}
 		return f, nil

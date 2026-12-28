@@ -45,7 +45,7 @@ func serve(ctx context.Context, client *youdubot.Client, startupTimeout time.Dur
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- client.Run(ctx, echo(client)) }()
+	go func() { done <- client.Run(ctx, youdubot.Handlers{Message: echo}) }()
 
 	readyCtx, cancelReady := context.WithTimeout(ctx, startupTimeout)
 	err := client.WaitReady(readyCtx)
@@ -63,20 +63,19 @@ func serve(ctx context.Context, client *youdubot.Client, startupTimeout time.Dur
 	return <-done
 }
 
-func echo(client *youdubot.Client) youdubot.HandlerFunc {
-	return func(ctx context.Context, m *youdubot.Message) {
-		if m.Type == youdubot.MessageRevoke {
-			return
-		}
-		if m.Chat.Type != youdubot.ChatSingle && !m.Mentioned {
-			return
-		}
-		reply := youdubot.Text("Got it")
-		if m.Text != "" {
-			reply = youdubot.Text("Got it: " + m.Text)
-		}
-		if err := client.Reply(ctx, m, reply); err != nil {
-			slog.WarnContext(ctx, "reply failed", "error", err, "msg_id", m.ID)
-		}
+func echo(ctx context.Context, in *youdubot.Incoming) {
+	m := in.Message
+	if m.Type == youdubot.MessageRevoke {
+		return
+	}
+	if m.Chat.Type != youdubot.ChatSingle && !m.Mentioned {
+		return
+	}
+	reply := youdubot.Text("Got it")
+	if m.Text != "" {
+		reply = youdubot.Text("Got it: " + m.Text)
+	}
+	if _, err := in.Reply(ctx, reply); err != nil {
+		slog.WarnContext(ctx, "reply failed", "error", err, "msg_id", m.ID)
 	}
 }

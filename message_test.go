@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
+	"github.com/flc1125/youdu-bot-sdk/kb"
 )
 
 func callback(body string) wire.Frame {
@@ -110,6 +111,39 @@ func TestParseEvent(t *testing.T) {
 	} {
 		assert.Equal(t, want, normalizeEventType(input), input)
 	}
+}
+
+func TestJSONOmitsRawData(t *testing.T) {
+	t.Parallel()
+
+	raw := json.RawMessage(`{"extra":"private"}`)
+	for _, v := range []any{
+		Message{Text: "visible", Raw: raw},
+		Event{Title: "visible", Raw: raw},
+		kb.Wiki{Name: "visible", Raw: raw},
+		kb.Document{Title: "visible", Raw: raw},
+		kb.Version{ID: "visible", Raw: raw},
+		kb.ReadResult{Document: kb.Content{Markdown: "visible", Raw: raw}},
+	} {
+		data := mustJSON(t, v)
+		assert.Contains(t, data, "visible", "%T", v)
+		assert.NotContains(t, data, `"Raw"`, "%T", v)
+		assert.NotContains(t, data, "private", "%T", v)
+	}
+}
+
+func TestJSONIgnoresArchivedDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	var m Message
+	require.NoError(t, json.Unmarshal([]byte(`{"ID":"m","Type":"revoke","Raw":{"text":"stale"}}`), &m))
+	assert.Equal(t, "m", m.ID)
+	assert.Equal(t, MessageRevoke, m.Type)
+	assert.Nil(t, m.Raw)
+
+	var rejected ProtocolError
+	require.NoError(t, json.Unmarshal([]byte(`{"Command":"send_msg","Code":403,"Message":"private"}`), &rejected))
+	assert.Equal(t, ProtocolError{Command: "send_msg", Code: 403}, rejected)
 }
 
 func mustJSON(t *testing.T, v any) string {

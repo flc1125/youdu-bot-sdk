@@ -412,6 +412,7 @@ func TestTokenInvalidDuringSessionForcesSubscribe(t *testing.T) {
 	var rejected *youdubot.ProtocolError
 	require.ErrorAs(t, err, &rejected)
 	assert.Equal(t, youdubot.CodeTokenInvalid, rejected.Code)
+	assert.Equal(t, "send_msg", rejected.Command)
 	receive(t, h.ctx, reauthenticating)
 	require.NoError(t, h.client.Send(h.ctx, chat, youdubot.Text("Second")))
 }

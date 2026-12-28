@@ -122,8 +122,9 @@ type Message struct {
 	Mentioned bool
 	// Time is the server's message creation time, or the zero time if unavailable.
 	Time time.Time
-	// Raw is the original callback body as JSON.
-	Raw json.RawMessage
+	// Raw is the original callback body. It may include revoked content.
+	// The encoding/json package ignores this field.
+	Raw json.RawMessage `json:"-"`
 
 	reqID string
 	// Preserve callback provenance separately from the editable public fields.

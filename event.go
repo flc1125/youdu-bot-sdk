@@ -37,8 +37,8 @@ type Event struct {
 	Version int64
 	// Time is the event creation time, or zero if unavailable.
 	Time time.Time
-	// Raw is the original callback body as JSON.
-	Raw json.RawMessage
+	// Raw is the original callback body. The encoding/json package ignores this field.
+	Raw json.RawMessage `json:"-"`
 }
 
 func parseEvent(f wire.Frame) (*Event, error) {

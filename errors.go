@@ -56,13 +56,28 @@ type ProtocolError struct {
 	Command string
 	// Code is the nonzero server error code.
 	Code int
-	// Message is the error detail supplied by Youdu.
-	Message string
+	// Message is the server's diagnostic detail. It may contain private data
+	// and is omitted from Error and JSON.
+	Message string `json:"-"`
 }
 
-// Error returns the operation, server error code, and server message.
+// Error returns the operation and server error code.
 func (e *ProtocolError) Error() string {
-	return fmt.Sprintf("youdubot: %s rejected (%d): %s", e.Command, e.Code, e.Message)
+	return fmt.Sprintf("youdubot: %s rejected (%d)", e.Command, e.Code)
+}
+
+// MediaHTTPError reports a non-200 upload or download response.
+// It retains neither the response body nor the server's status text.
+type MediaHTTPError struct {
+	// Operation is "upload" or "download".
+	Operation string
+	// HTTPStatus is the numeric HTTP response status.
+	HTTPStatus int
+}
+
+// Error returns the media operation and HTTP status code.
+func (e *MediaHTTPError) Error() string {
+	return fmt.Sprintf("youdubot: %s failed (HTTP %d)", e.Operation, e.HTTPStatus)
 }
 
 func ackError(command string, f wire.Frame) error {

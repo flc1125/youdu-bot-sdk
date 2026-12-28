@@ -48,7 +48,7 @@ func TestUploadResponseErrors(t *testing.T) {
 		want     string
 		protocol *youdubot.ProtocolError
 	}{
-		{name: "HTTP error", status: http.StatusServiceUnavailable, response: "try again later\n", want: "503 Service Unavailable: try again later"},
+		{name: "HTTP error", status: http.StatusServiceUnavailable, response: "private server diagnostics\n", want: "503"},
 		{name: "malformed response", status: http.StatusOK, response: `{"data":`, want: "decode upload response"},
 		{name: "missing media ID", status: http.StatusOK, response: `{"errCode":0}`, want: "upload response has no mediaId"},
 		{
@@ -77,9 +77,17 @@ func TestUploadResponseErrors(t *testing.T) {
 				var protocol *youdubot.ProtocolError
 				require.ErrorAs(t, err, &protocol)
 				assert.Equal(t, tt.protocol, protocol)
+				assert.NotContains(t, err.Error(), protocol.Message)
 				return
 			}
 			require.ErrorContains(t, err, tt.want)
+			if tt.status != http.StatusOK {
+				assert.NotContains(t, err.Error(), "private")
+				var failed *youdubot.MediaHTTPError
+				require.ErrorAs(t, err, &failed)
+				assert.Equal(t, "upload", failed.Operation)
+				assert.Equal(t, tt.status, failed.HTTPStatus)
+			}
 		})
 	}
 }
@@ -231,7 +239,12 @@ func TestDownloadDoesNotFollowRedirect(t *testing.T) {
 	if body != nil {
 		assert.NoError(t, body.Close())
 	}
-	require.ErrorContains(t, err, "302 Found")
+	require.ErrorContains(t, err, "302")
+	assert.NotContains(t, err.Error(), target.URL)
+	var failed *youdubot.MediaHTTPError
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "download", failed.Operation)
+	assert.Equal(t, http.StatusFound, failed.HTTPStatus)
 	assert.False(t, redirected.Load(), "the redirect target must not receive the authenticated request")
 }
 

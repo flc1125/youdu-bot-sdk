@@ -197,7 +197,9 @@ func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher, h Handler) error 
 		}
 		cn.acks.deliver(f)
 		if *f.Code == wire.CodeTokenInvalid {
-			return ackError(cmp.Or(f.Cmd, f.Headers.ReqID), f)
+			// The waiter knows its command. Keep server-supplied frame fields
+			// out of the separate disconnect error logged by Run.
+			return ackError("session", f)
 		}
 	}
 	return nil

@@ -35,6 +35,44 @@ func mergedBody(entries ...string) string {
 	return `{"chatId":"g","msgType":"raw","raw":{"decoded":{"msgType":12,"list":[` + strings.Join(entries, ",") + `]}}}`
 }
 
+func TestMergedRevocations(t *testing.T) {
+	t.Parallel()
+
+	revoked := func(kind string) string {
+		content := `{"msgType":` + kind + `,"text":[{"txt":"stale"},{"img":{"id":"old"}}],
+			"file":{"id":"private"},"reference":{"text":[{"txt":"quoted"}]},"list":[{}]}`
+		return `{"sender":42,"senderName":"Alice","sendTime":1759999990000,"content":"` +
+			base64.StdEncoding.EncodeToString([]byte(content)) + `"}`
+	}
+	nested := encodedItem(`{"msgType":12,"list":[` + revoked(`"31"`) + `,` + revoked(`"revoke"`) + `]}`)
+	m := replayMessage(t, mergedBody(
+		encodedItem(`{"msgType":0,"text":[{"txt":"first"}]}`), revoked("20"), nested,
+		encodedItem(`{"msgType":0,"text":[{"txt":"last"}]}`),
+	))
+	require.NotNil(t, m.Merged)
+	assert.False(t, m.Merged.Truncated)
+	items := m.Merged.Items
+	require.Len(t, items, 4)
+	assert.Equal(t, "first", items[0].Text)
+	assert.Equal(t, "last", items[3].Text)
+	assert.False(t, items[0].Revoked)
+	assert.False(t, items[2].Revoked)
+	assert.False(t, items[3].Revoked)
+	require.NotNil(t, items[2].Merged)
+	inner := items[2].Merged.Items
+	require.Len(t, inner, 2)
+	for _, item := range []youdubot.MergedItem{items[1], inner[0], inner[1]} {
+		assert.Equal(t, youdubot.Sender{UserID: "42", Name: "Alice"}, item.Sender)
+		assert.Equal(t, int64(1759999990000), item.Time.UnixMilli())
+		assert.True(t, item.Revoked)
+		assert.False(t, item.Invalid)
+		assert.Empty(t, item.Text)
+		assert.Empty(t, item.Attachments)
+		assert.Nil(t, item.Quote)
+		assert.Nil(t, item.Merged)
+	}
+}
+
 func TestMalformedMergedItem(t *testing.T) {
 	t.Parallel()
 	body := mergedBody(encodedItem(`{"msgType":0,"text":[{"txt":"first"}]}`),

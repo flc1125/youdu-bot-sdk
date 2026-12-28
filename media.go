@@ -137,7 +137,7 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return Media{}, statusError("upload", resp)
+		return Media{}, &MediaHTTPError{Operation: "upload", HTTPStatus: resp.StatusCode}
 	}
 	var result wire.Upload
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
@@ -187,14 +187,9 @@ func (c *Client) Download(ctx context.Context, m Media) (io.ReadCloser, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
-		return nil, statusError("download", resp)
+		return nil, &MediaHTTPError{Operation: "download", HTTPStatus: resp.StatusCode}
 	}
 	return resp.Body, nil
-}
-
-func statusError(op string, resp *http.Response) error {
-	detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	return fmt.Errorf("youdubot: %s: unexpected status %s: %s", op, resp.Status, bytes.TrimSpace(detail))
 }
 
 // multipartFile is a multipart request body with a single file field. The server requires Content-Length, so the

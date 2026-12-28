@@ -135,6 +135,12 @@ func TestRevokeCallback(t *testing.T) {
 	assert.Equal(t, "fixture-msg-20", m.ID)
 	assert.Equal(t, "Erin", m.Sender.Name)
 	assert.Empty(t, m.Text)
+	assert.Contains(t, string(m.Raw), "这条原消息可能被保留")
+	encoded, err := json.Marshal(m)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), "fixture-msg-20")
+	assert.NotContains(t, string(encoded), "这条原消息可能被保留")
+	assert.NotContains(t, string(encoded), `"Raw"`)
 	for _, fields := range []string{
 		`"msgType":"revoke"`,
 		`"msgType":"text","raw":{"decoded":{"msgType":20}}`,

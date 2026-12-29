@@ -1,5 +1,6 @@
-// Package kb holds read-only knowledge base results. Obtain a reader with
-// the parent youdubot package's Incoming.KnowledgeBase from a trusted callback.
+// Package kb reads the knowledge base with a user's access. In a message callback,
+// obtain a [Reader] for the sender from the parent youdubot package's Incoming.KB.
+// For other users, pass [AsUser] to Client.KB.
 // Raw fields preserve the original server records for explicit access.
 // The encoding/json package ignores them.
 package kb

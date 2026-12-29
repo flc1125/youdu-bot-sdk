@@ -1,21 +1,17 @@
-package youdubot
+package v5
 
 import (
 	"context"
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/flc1125/youdu-bot-sdk/im"
 )
 
 type queryTransport func(*http.Request) (*http.Response, error)
@@ -31,74 +27,27 @@ func queryResponse(data string) *http.Response {
 	return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(data))}
 }
 
+func newTestClient(f queryTransport) *Client {
+	return New(&http.Client{Transport: f}, "https://test", "bot", "secret")
+}
+
 func TestQueryTransportPrivacy(t *testing.T) {
 	t.Parallel()
-	c, err := New("test", "bot", "secret")
-	require.NoError(t, err)
-	c.queries.token = &accessToken{value: "test"}
-	c.http.Transport = queryTransport(func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded })
-	k := KnowledgeBase{client: c, gid: 42}
-	_, err = k.ReadDocument(t.Context(), "private-marker")
+	c := newTestClient(func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded })
+	c.token = &accessToken{value: "test"}
+	err := c.Query(t.Context(), "/private-marker", nil, nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	var cause *url.Error
 	require.ErrorAs(t, err, &cause)
 	assert.NotContains(t, err.Error(), "private-marker")
 }
 
-func TestKBListReusesFirstPage(t *testing.T) {
-	t.Parallel()
-	first := []string{"one", "two"}
-	docs, err := kbList(func(yield func([]string, error) bool) {
-		if yield([]string{}, nil) {
-			yield(first, nil)
-		}
-	})
-	require.NoError(t, err)
-	require.Equal(t, first, docs)
-	assert.Same(t, &first[0], &docs[0])
-}
-
-func TestSessionPageBudget(t *testing.T) {
-	t.Parallel()
-	c, err := New("test", "bot", "secret")
-	require.NoError(t, err)
-	c.queries.token = &accessToken{value: "test"}
-	var n int
-	c.http.Transport = queryTransport(func(*http.Request) (*http.Response, error) {
-		n++
-		return queryResponse(`{"sessions":[],"nextCursor":"` + strconv.Itoa(n) + `","hasMore":true}`), nil
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	var pages int
-	var failure error
-	for _, err := range c.SessionPages(ctx, im.SessionQuery{}) {
-		if err != nil {
-			failure = err
-			break
-		}
-		pages++
-		if pages > 10000 {
-			break
-		}
-	}
-	require.ErrorIs(t, failure, ErrPaginationLimit)
-	assert.Equal(t, 10000, n)
-	assert.Equal(t, n, pages)
-	for _, err := range c.SessionPages(ctx, im.SessionQuery{Cursor: strings.Repeat("x", maxQueryBytes+1)}) {
-		require.ErrorIs(t, err, ErrPaginationLimit)
-	}
-	assert.Equal(t, 10000, n)
-}
-
 func TestCanceledTokenCannotReplaceNewerToken(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		c, err := New("test", "bot", "secret")
-		require.NoError(t, err)
 		var calls atomic.Int32
 		release := make(chan struct{})
-		c.http.Transport = queryTransport(func(r *http.Request) (*http.Response, error) {
+		c := newTestClient(func(r *http.Request) (*http.Response, error) {
 			if calls.Add(1) == 1 {
 				<-r.Context().Done()
 				<-release
@@ -109,16 +58,16 @@ func TestCanceledTokenCannotReplaceNewerToken(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		result := make(chan error, 1)
-		go func() { _, err := c.queryToken(ctx); result <- err }()
+		go func() { _, err := c.accessToken(ctx); result <- err }()
 		synctest.Wait()
 		cancel()
 		require.ErrorIs(t, <-result, context.Canceled)
-		current, err := c.queryToken(t.Context())
+		current, err := c.accessToken(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, "current", current.value)
 		close(release)
 		synctest.Wait()
-		cached, err := c.queryToken(t.Context())
+		cached, err := c.accessToken(t.Context())
 		require.NoError(t, err)
 		assert.Same(t, current, cached)
 		assert.EqualValues(t, 2, calls.Load())
@@ -128,11 +77,9 @@ func TestCanceledTokenCannotReplaceNewerToken(t *testing.T) {
 func TestConcurrentTokenFailure(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		c, err := New("test", "bot", "secret")
-		require.NoError(t, err)
 		var calls atomic.Int32
 		release := make(chan struct{})
-		c.http.Transport = queryTransport(func(r *http.Request) (*http.Response, error) {
+		c := newTestClient(func(r *http.Request) (*http.Response, error) {
 			calls.Add(1)
 			select {
 			case <-release:
@@ -146,7 +93,7 @@ func TestConcurrentTokenFailure(t *testing.T) {
 		first, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		failures := make(chan error, 12)
-		read := func(ctx context.Context) { _, err := c.ListSessions(ctx, im.SessionQuery{}); failures <- err }
+		read := func(ctx context.Context) { failures <- c.Query(ctx, "/im/sessions", nil, new(any)) }
 		go read(first)
 		synctest.Wait()
 		for range 11 {

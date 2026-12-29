@@ -16,12 +16,12 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/kb"
 )
 
-func startKB(t *testing.T, next http.HandlerFunc) (harness, *youdubot.KnowledgeBase) {
+func startKB(t *testing.T, next http.HandlerFunc) (harness, *kb.Reader) {
 	t.Helper()
 	return startKBWithHTTP(t, queryHandler(t, next))
 }
 
-func startKBWithHTTP(t *testing.T, handler http.HandlerFunc) (harness, *youdubot.KnowledgeBase) {
+func startKBWithHTTP(t *testing.T, handler http.HandlerFunc) (harness, *kb.Reader) {
 	t.Helper()
 	server := newFakeServer(t, func(s fakeSocket) {
 		if _, ok := s.accept(map[string]any{"token": "socket-session", "ownerGid": 88}); ok && s.message("callback", textMessage) {
@@ -30,13 +30,12 @@ func startKBWithHTTP(t *testing.T, handler http.HandlerFunc) (harness, *youdubot
 	}, handler)
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
-	reader, err := receive(t, h.ctx, rec.messages).KnowledgeBase()
-	require.NoError(t, err)
-	return h, reader
+	return h, receive(t, h.ctx, rec.messages).KB()
 }
 
 func TestKnowledgeBaseIdentity(t *testing.T) {
 	t.Parallel()
+	var queries atomic.Int32
 	server := newFakeServer(t, func(s fakeSocket) {
 		if _, ok := s.accept(map[string]any{"token": "socket-session"}); !ok {
 			return
@@ -47,17 +46,44 @@ func TestKnowledgeBaseIdentity(t *testing.T) {
 			}
 		}
 		s.drain()
-	}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected HTTP request") })
+	}, queryHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		queries.Add(1)
+		// Reads keep the original sender after the message is edited.
+		assertRequest(t, r, `{"gids":[9007199254740993],"limit":500}`)
+		queryReply(t, w, 200, 0, `{"records":[],"nextCursor":""}`)
+	}))
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
 	for range 4 {
 		in := receive(t, h.ctx, rec.messages)
-		if in.Message.Sender.UserID == "9007199254740993" {
-			in.Message.Sender.UserID = "123"
+		known := in.Sender.UserID == "9007199254740993"
+		in.Sender.UserID = "123"
+		_, err := youdubot.Collect(in.KB().Wikis(h.ctx))
+		if known {
+			assert.NoError(t, err)
+		} else {
+			assert.ErrorIs(t, err, kb.ErrInvalidScope)
 		}
-		_, err := in.KnowledgeBase()
-		assert.ErrorIs(t, err, youdubot.ErrUntrustedSender)
 	}
+	assert.EqualValues(t, 1, queries.Load())
+}
+
+func TestKnowledgeBaseAsUser(t *testing.T) {
+	t.Parallel()
+	var queries atomic.Int32
+	client := newQueryClient(t, func(w http.ResponseWriter, r *http.Request) {
+		queries.Add(1)
+		assertRequest(t, r, `{"gids":[42],"limit":500}`)
+		queryReply(t, w, 200, 0, `{"records":[{"wikiId":"w"}],"nextCursor":""}`)
+	})
+	wikis, err := youdubot.Collect(client.KB(kb.AsUser("42")).Wikis(t.Context()))
+	require.NoError(t, err)
+	assert.Len(t, wikis, 1)
+	for _, scope := range []kb.Scope{{}, kb.AsUser(""), kb.AsUser("0"), kb.AsUser("-1"), kb.AsUser("name"), kb.AsUser(" 42")} {
+		_, err := client.KB(scope).ReadDocument(t.Context(), "d")
+		assert.ErrorIs(t, err, kb.ErrInvalidScope)
+	}
+	assert.EqualValues(t, 1, queries.Load())
 }
 
 func TestKnowledgeBaseLists(t *testing.T) {
@@ -86,27 +112,27 @@ func TestKnowledgeBaseLists(t *testing.T) {
 			t.Error("unexpected query")
 		}
 	})
-	wikis, err := reader.ListWikis(h.ctx)
+	wikis, err := youdubot.Collect(reader.Wikis(h.ctx))
 	require.NoError(t, err)
 	require.Len(t, wikis, 1)
 	assert.Equal(t, "w", wikis[0].ID)
 	assert.Equal(t, "Space", wikis[0].Name)
 	assert.Contains(t, string(wikis[0].Raw), "extra")
-	docs, err := reader.ListDocuments(h.ctx, wikis[0].ID)
+	docs, err := youdubot.Collect(reader.Documents(h.ctx, wikis[0].ID))
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 	assert.Equal(t, "d", docs[0].ID)
 	assert.Equal(t, "A/Intro", docs[0].Path)
-	versions, err := reader.ListVersions(h.ctx, docs[0].ID)
+	versions, err := youdubot.Collect(reader.Versions(h.ctx, docs[0].ID))
 	require.NoError(t, err)
 	require.Len(t, versions, 1)
 	assert.Equal(t, "9007199254740993", versions[0].ID)
-	empty, err := reader.ListWikis(h.ctx)
+	empty, err := youdubot.Collect(reader.Wikis(h.ctx))
 	require.NoError(t, err)
 	assert.Empty(t, empty)
 }
 
-func TestDocumentPages(t *testing.T) {
+func TestDocuments(t *testing.T) {
 	t.Parallel()
 	t.Run("lazy and repeatable", testDocumentTraversal)
 	t.Run("cancellation", testDocumentCancellation)
@@ -115,15 +141,15 @@ func TestDocumentPages(t *testing.T) {
 			t.Error("invalid input triggered an HTTP request")
 		})
 		for _, tc := range []struct {
-			reader *youdubot.KnowledgeBase
+			reader *kb.Reader
 			id     string
-		}{{reader, "../bad"}, {nil, "w"}, {new(youdubot.KnowledgeBase), "w"}} {
+		}{{reader, "../bad"}, {nil, "w"}, {new(kb.Reader), "w"}} {
 			var calls int
-			for page, err := range tc.reader.DocumentPages(h.ctx, tc.id) {
+			for doc, err := range tc.reader.Documents(h.ctx, tc.id) {
 				calls++
-				assert.Nil(t, page)
+				assert.Zero(t, doc)
 				if tc.id == "w" {
-					assert.ErrorIs(t, err, youdubot.ErrUntrustedSender)
+					assert.ErrorIs(t, err, kb.ErrInvalidScope)
 				} else {
 					assert.ErrorContains(t, err, "invalid knowledge base ID")
 				}
@@ -159,20 +185,19 @@ func TestDocumentPages(t *testing.T) {
 				}
 			})
 			var yields int
-			for page, err := range reader.DocumentPages(h.ctx, "w") {
+			for doc, err := range reader.Documents(h.ctx, "w") {
 				yields++
 				if yields == 1 {
 					require.NoError(t, err)
-					require.Len(t, page, 1)
-					assert.Equal(t, "first", page[0].ID)
+					assert.Equal(t, "first", doc.ID)
 				} else {
-					assert.Nil(t, page)
+					assert.Zero(t, doc)
 					assert.Equal(t, tc.want, err)
 				}
 			}
 			assert.Equal(t, 2, yields)
 			require.EqualValues(t, 2, calls.Load())
-			docs, err := reader.ListDocuments(h.ctx, "w")
+			docs, err := youdubot.Collect(reader.Documents(h.ctx, "w"))
 			assert.Nil(t, docs)
 			assert.Equal(t, tc.want, err)
 			assert.EqualValues(t, 4, calls.Load())
@@ -204,33 +229,26 @@ func testDocumentTraversal(t *testing.T) {
 		}
 		handler(w, r)
 	})
-	pages := reader.DocumentPages(h.ctx, "w")
+	listing := reader.Documents(h.ctx, "w")
 	assert.Zero(t, tokens.Load())
 	assert.Zero(t, reads.Load())
-	for page, err := range pages {
+	for doc, err := range listing {
 		require.NoError(t, err)
-		require.Len(t, page, 2)
-		assert.Contains(t, string(page[0].Raw), "extra")
-		page[0].Title = "edited"
+		assert.Contains(t, string(doc.Raw), "extra")
 		break
 	}
 	require.EqualValues(t, 1, tokens.Load())
 	require.EqualValues(t, 1, reads.Load())
-	var docs []kb.Document
-	var sizes []int
-	for page, err := range pages {
-		require.NoError(t, err)
-		sizes = append(sizes, len(page))
-		docs = append(docs, page...)
-	}
-	require.Equal(t, []int{2, 0, 1}, sizes)
+	docs, err := youdubot.Collect(listing)
+	require.NoError(t, err)
+	require.Len(t, docs, 3)
 	assert.Equal(t, "9007199254740993", docs[0].ID)
 	assert.Equal(t, "First", docs[0].Title)
 	assert.Equal(t, "A", docs[0].Path)
 	assert.Equal(t, "d2", docs[1].ID)
 	assert.Equal(t, "d3", docs[2].ID)
 	require.EqualValues(t, 4, reads.Load())
-	all, err := reader.ListDocuments(h.ctx, "w")
+	all, err := youdubot.Collect(reader.Documents(h.ctx, "w"))
 	require.NoError(t, err)
 	assert.Equal(t, docs, all)
 	assert.EqualValues(t, 7, reads.Load())
@@ -241,19 +259,19 @@ func testDocumentCancellation(t *testing.T) {
 	var calls atomic.Int32
 	h, reader := startKB(t, func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
-		queryReply(t, w, 200, 0, `{"records":[],"nextCursor":"a"}`)
+		queryReply(t, w, 200, 0, `{"records":[{"docId":"d"}],"nextCursor":"a"}`)
 	})
 	ctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
 	var yields int
-	for page, err := range reader.DocumentPages(ctx, "w") {
+	for doc, err := range reader.Documents(ctx, "w") {
 		yields++
 		if yields == 1 {
 			require.NoError(t, err)
 			cancel()
 		} else {
 			assert.ErrorIs(t, err, context.Canceled)
-			assert.Nil(t, page)
+			assert.Zero(t, doc)
 		}
 	}
 	assert.Equal(t, 2, yields)
@@ -279,18 +297,17 @@ func TestDocumentPageLimits(t *testing.T) {
 				if n == 100 && !more {
 					next = ""
 				}
-				queryReply(t, w, 200, 0, `{"records":[],"nextCursor":"`+next+`"}`)
+				queryReply(t, w, 200, 0, `{"records":[{}],"nextCursor":"`+next+`"}`)
 			})
 			var pages, failures int
-			for page, err := range reader.DocumentPages(h.ctx, "w") {
+			for doc, err := range reader.Documents(h.ctx, "w") {
 				if err != nil {
 					assert.ErrorContains(t, err, "100 pages")
 					assert.ErrorIs(t, err, youdubot.ErrPaginationLimit)
-					assert.Nil(t, page)
+					assert.Zero(t, doc)
 					failures++
 					continue
 				}
-				assert.Empty(t, page)
 				pages++
 			}
 			assert.Equal(t, 100, pages)
@@ -344,15 +361,14 @@ func TestDocumentPageLimits(t *testing.T) {
 			})
 			var sizes []int
 			var failures int
-			for page, err := range reader.DocumentPages(h.ctx, "w") {
+			for doc, err := range reader.Documents(h.ctx, "w") {
 				if err != nil {
 					assert.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
-					assert.Nil(t, page)
+					assert.Zero(t, doc)
 					failures++
 					continue
 				}
-				require.Len(t, page, 1)
-				sizes = append(sizes, len(page[0].Raw))
+				sizes = append(sizes, len(doc.Raw))
 			}
 			require.Len(t, sizes, tc.wantPages)
 			if tc.wantPages == 2 {
@@ -483,17 +499,17 @@ func TestKnowledgeBaseDenied(t *testing.T) {
 		assert.NotContains(t, err.Error(), "private")
 		assert.Empty(t, data)
 	}
-	check(reader.ListWikis(h.ctx))
-	check(reader.ListDocuments(h.ctx, "w"))
-	check(reader.ListVersions(h.ctx, "d"))
+	check(youdubot.Collect(reader.Wikis(h.ctx)))
+	check(youdubot.Collect(reader.Documents(h.ctx, "w")))
+	check(youdubot.Collect(reader.Versions(h.ctx, "d")))
 	check(reader.ReadDocument(h.ctx, "d"))
 	check(reader.ReadVersion(h.ctx, "d", "v"))
 	check(reader.ReadDocuments(h.ctx, []string{"d", "next"}))
 	assert.EqualValues(t, 6, calls.Load())
 	for _, id := range []string{"", ".", "..", "/a", "a/b", "a\\b", "file\n", " a"} {
-		_, err := reader.ListDocuments(h.ctx, id)
+		_, err := youdubot.Collect(reader.Documents(h.ctx, id))
 		assert.Error(t, err)
-		_, err = reader.ListVersions(h.ctx, id)
+		_, err = youdubot.Collect(reader.Versions(h.ctx, id))
 		assert.Error(t, err)
 		_, err = reader.ReadVersion(h.ctx, "d", id)
 		assert.Error(t, err)
@@ -530,11 +546,11 @@ func TestKnowledgeBaseFailures(t *testing.T) {
 			t.Error("unexpected read")
 		}
 	})
-	_, err := reader.ListDocuments(h.ctx, "w")
+	_, err := youdubot.Collect(reader.Documents(h.ctx, "w"))
 	assert.ErrorIs(t, err, youdubot.ErrInvalidCursor)
-	_, err = reader.ListWikis(h.ctx)
+	_, err = youdubot.Collect(reader.Wikis(h.ctx))
 	assert.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
-	_, err = reader.ListVersions(h.ctx, "d")
+	_, err = youdubot.Collect(reader.Versions(h.ctx, "d"))
 	assert.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
 	_, err = reader.ReadDocument(h.ctx, "d")
 	assert.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
@@ -542,9 +558,9 @@ func TestKnowledgeBaseFailures(t *testing.T) {
 	assert.Error(t, err)
 	_, err = reader.ReadDocuments(h.ctx, nil)
 	assert.Error(t, err)
-	var unbound youdubot.KnowledgeBase
-	_, err = unbound.ListWikis(h.ctx)
-	assert.ErrorIs(t, err, youdubot.ErrUntrustedSender)
+	var unbound kb.Reader
+	_, err = youdubot.Collect(unbound.Wikis(h.ctx))
+	assert.ErrorIs(t, err, kb.ErrInvalidScope)
 	results, err := reader.ReadDocuments(h.ctx, []string{"d1", "d2", "d3"})
 	var failure *youdubot.QueryError
 	require.ErrorAs(t, err, &failure)

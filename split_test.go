@@ -87,17 +87,17 @@ func TestSplitText(t *testing.T) {
 	}
 }
 
-func TestSendTextParts(t *testing.T) {
+func TestSplitDelivery(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"send", "reply", "reject", "timeout", "cancel"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			checkTextParts(t, name)
+			checkSplit(t, name)
 		})
 	}
 }
 
-func checkTextParts(t *testing.T, name string) {
+func checkSplit(t *testing.T, name string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -145,40 +145,72 @@ func checkTextParts(t *testing.T, name string) {
 	rec := newRecorder()
 	h := start(t, server, rec.handlers(), youdubot.WithAckTimeout(300*time.Millisecond))
 	in := receive(t, h.ctx, rec.messages)
-	var progress youdubot.TextPartsResult
+	var receipts []youdubot.Receipt
+	const text = youdubot.Text("😀  ab")
 	var err error
 	if name == "send" {
-		progress, err = h.client.SendTextParts(ctx, in.Message.Chat, "😀  ab", 2)
+		err = h.client.Send(ctx, in.Chat, text, youdubot.WithSplit(2), youdubot.WithReceipts(&receipts))
 	} else {
-		progress, err = in.ReplyTextParts(ctx, "😀  ab", 2)
+		err = in.Reply(ctx, text, youdubot.WithSplit(2), youdubot.WithReceipts(&receipts))
 	}
-	switch name {
-	case "send", "reply":
+	if name == "send" || name == "reply" {
 		require.NoError(t, err)
-		assert.Equal(t, youdubot.TextPartsResult{Confirmed: 3}, progress)
+		assert.Len(t, receipts, 3)
+		h.sendBarrier(t)
+		return
+	}
+	assert.Len(t, receipts, 1)
+	failure := deliveryFailure(t, err)
+	assert.Equal(t, 2, failure.Part)
+	assert.ErrorContains(t, err, "part 2")
+	assert.Equal(t, receive(t, h.ctx, failedID), failure.RequestID)
+	switch name {
 	case "reject":
+		assert.Equal(t, youdubot.Rejected, failure.Outcome)
 		perr, ok := errors.AsType[*youdubot.ProtocolError](err)
 		require.True(t, ok)
 		assert.Equal(t, 403, perr.Code)
 	case "timeout":
-		assert.Equal(t, youdubot.Unknown, progress.FailedDelivery.Outcome())
+		assert.Equal(t, youdubot.Unknown, failure.Outcome)
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	case "cancel":
+		assert.Equal(t, youdubot.Unknown, failure.Outcome)
 		assert.ErrorIs(t, err, context.Canceled)
 		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
-	}
-	if err != nil {
-		failed := youdubot.DeliveryResult{Command: "send_msg", RequestID: receive(t, h.ctx, failedID)}
-		if name == "reject" {
-			failed.AckCode = new(403)
-		}
-		assert.Equal(t, youdubot.TextPartsResult{Confirmed: 1, FailedPart: 2, FailedDelivery: failed}, progress)
 	}
 	h.sendBarrier(t)
 }
 
-func TestTextPartsFirstPartRejected(t *testing.T) {
+func TestSplitReplyFallback(t *testing.T) {
+	t.Parallel()
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("cb", textMessage) {
+			return
+		}
+		for _, want := range []struct {
+			cmd, text string
+			code      int
+		}{{"respond_msg", "a", youdubot.CodeContextMissing}, {"send_msg", "a", 0}, {"send_msg", "b", 0}} {
+			f, ok := s.read()
+			if !ok || !s.ack(f, want.code, nil) {
+				return
+			}
+			assert.Equal(t, want.cmd, f.Cmd)
+			assert.Equal(t, map[string]any{"content": want.text}, f.Body["text"])
+		}
+		s.confirmBarrier()
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec.handlers())
+	in := receive(t, h.ctx, rec.messages)
+	var receipts []youdubot.Receipt
+	require.NoError(t, in.Reply(h.ctx, youdubot.Text("ab"), youdubot.WithSplit(1), youdubot.WithFallback(), youdubot.WithReceipts(&receipts)))
+	assert.Len(t, receipts, 2)
+	h.sendBarrier(t)
+}
+
+func TestSplitFirstPartRejected(t *testing.T) {
 	t.Parallel()
 	sentID := make(chan string, 1)
 	server := newFakeServer(t, func(s fakeSocket) {
@@ -202,37 +234,27 @@ func TestTextPartsFirstPartRejected(t *testing.T) {
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
-	progress, err := h.client.SendTextParts(h.ctx, in.Message.Chat, "ab", 1)
-	require.Error(t, err)
-	assert.Equal(t, youdubot.TextPartsResult{
-		FailedPart: 1,
-		FailedDelivery: youdubot.DeliveryResult{
-			Command: "send_msg", RequestID: receive(t, h.ctx, sentID), AckCode: new(403),
-		},
-	}, progress)
-	progress, err = in.ReplyTextParts(h.ctx, "ab", 1)
-	require.Error(t, err)
-	assert.Equal(t, youdubot.TextPartsResult{
-		FailedPart: 1,
-		FailedDelivery: youdubot.DeliveryResult{
-			Command: "respond_msg", RequestID: "cb", AckCode: new(youdubot.CodeContextMissing),
-		},
-	}, progress)
+	failure := deliveryFailure(t, h.client.Send(h.ctx, in.Chat, youdubot.Text("ab"), youdubot.WithSplit(1)))
+	assert.Equal(t, 1, failure.Part)
+	assert.Equal(t, youdubot.Rejected, failure.Outcome)
+	assert.Equal(t, receive(t, h.ctx, sentID), failure.RequestID)
+	failure = deliveryFailure(t, in.Reply(h.ctx, youdubot.Text("ab"), youdubot.WithSplit(1)))
+	assert.Equal(t, 1, failure.Part)
+	assert.Equal(t, youdubot.Rejected, failure.Outcome)
+	assert.Equal(t, "cb", failure.RequestID)
 	h.sendBarrier(t)
 }
 
-func TestReplyTextPartsRequiresRouteOnlyForMultipleParts(t *testing.T) {
+func TestSplitReplyRequiresRouteOnlyForMultipleParts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		body string
-		edit bool
 	}{
-		{"missing chat ID", `{"chatType":"single","from":{"userId":"42"}}`, false},
-		{"missing chat type", `{"chatId":"42"}`, false},
-		{"changed chat", textMessage, true},
-		{"missing sender", `{"chatType":"single","chatId":"42"}`, false},
-		{"conflicting sender", `{"chatType":"single","chatId":"42","from":{"userId":43}}`, false},
+		{"missing chat ID", `{"chatType":"single","from":{"userId":"42"}}`},
+		{"missing chat type", `{"chatId":"42"}`},
+		{"missing sender", `{"chatType":"single","chatId":"42"}`},
+		{"conflicting sender", `{"chatType":"single","chatId":"42","from":{"userId":43}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -252,22 +274,15 @@ func TestReplyTextPartsRequiresRouteOnlyForMultipleParts(t *testing.T) {
 			rec := newRecorder()
 			h := start(t, server, rec.handlers())
 			in := receive(t, h.ctx, rec.messages)
-			if tc.edit {
-				in.Message.Chat = youdubot.SingleChat("elsewhere")
-			}
 			// Reject the whole sequence before the first write.
-			progress, err := in.ReplyTextParts(h.ctx, "😀x", 2)
-			require.Error(t, err)
-			assert.Zero(t, progress)
+			requireNotAttempted(t, in.Reply(h.ctx, youdubot.Text("😀x"), youdubot.WithSplit(2)))
 			// The same callback can still reply without a direct send.
-			progress, err = in.ReplyTextParts(h.ctx, "😀", 2)
-			require.NoError(t, err)
-			assert.Equal(t, youdubot.TextPartsResult{Confirmed: 1}, progress)
+			require.NoError(t, in.Reply(h.ctx, youdubot.Text("😀"), youdubot.WithSplit(2)))
 		})
 	}
 }
 
-func TestTextPartsPreflight(t *testing.T) {
+func TestSplitPreflight(t *testing.T) {
 	t.Parallel()
 	server := newFakeServer(t, func(s fakeSocket) {
 		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("cb", `{"chatType":"channel","chatId":"42"}`) && s.message("good", textMessage) {
@@ -278,38 +293,27 @@ func TestTextPartsPreflight(t *testing.T) {
 	h := start(t, server, rec.handlers())
 	// Different chats may arrive in either order.
 	a, b := receive(t, h.ctx, rec.messages), receive(t, h.ctx, rec.messages)
-	if a.Message.Chat.Type == youdubot.ChatGroup {
+	if a.Chat.Type == youdubot.ChatGroup {
 		a, b = b, a
 	}
-	result, err := a.ReplyTextParts(h.ctx, "abc", 2)
-	require.Error(t, err)
-	assert.Empty(t, result)
-	result, err = b.ReplyTextParts(h.ctx, "ab😀", 1)
-	require.Error(t, err)
-	assert.Empty(t, result)
-	result, err = (*youdubot.Incoming)(nil).ReplyTextParts(h.ctx, "ok", 1)
-	require.ErrorIs(t, err, youdubot.ErrNotReplyable)
-	assert.Empty(t, result)
-	result, err = h.client.SendTextParts(h.ctx, a.Message.Chat, "abc", 1)
-	require.Error(t, err)
-	assert.Empty(t, result)
-	result, err = h.client.SendTextParts(h.ctx, b.Message.Chat, "   ", 1)
-	require.Error(t, err)
-	assert.Empty(t, result)
-	result, err = h.client.SendTextParts(h.ctx, b.Message.Chat, "ok\xff", 1)
-	require.ErrorContains(t, err, "invalid UTF-8")
-	assert.Zero(t, result)
-	result, err = b.ReplyTextParts(h.ctx, "ok\xff", 1)
-	require.ErrorContains(t, err, "invalid UTF-8")
-	assert.Zero(t, result)
 	canceled, cancel := context.WithCancel(h.ctx)
 	cancel()
-	result, err = h.client.SendTextParts(canceled, b.Message.Chat, "abc", 2)
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Empty(t, result)
-	result, err = b.ReplyTextParts(canceled, "abc", 2)
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Empty(t, result)
+	for _, tc := range []struct {
+		ctx   context.Context
+		in    *youdubot.Incoming
+		text  youdubot.Text
+		limit int
+	}{
+		{h.ctx, a, "abc", 1},
+		{h.ctx, b, "ab😀", 1},
+		{h.ctx, b, "abc", -1},
+		{h.ctx, b, "   ", 1},
+		{h.ctx, b, "ok\xff", 1},
+		{canceled, b, "abc", 2},
+	} {
+		requireNotAttempted(t, h.client.Send(tc.ctx, tc.in.Chat, tc.text, youdubot.WithSplit(tc.limit)))
+		requireNotAttempted(t, tc.in.Reply(tc.ctx, tc.text, youdubot.WithSplit(tc.limit)))
+	}
 	h.sendBarrier(t)
 }
 
@@ -333,14 +337,14 @@ func TestLongTextRemainsOptIn(t *testing.T) {
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
-	_, err := h.client.Send(h.ctx, in.Message.Chat, youdubot.Text(long))
+	err := h.client.Send(h.ctx, in.Chat, youdubot.Text(long))
 	require.NoError(t, err)
-	_, err = in.Reply(h.ctx, youdubot.Text(long))
+	err = in.Reply(h.ctx, youdubot.Text(long))
 	require.NoError(t, err)
 	h.sendBarrier(t)
 }
 
-func TestReplyPartsHoldReplyLock(t *testing.T) {
+func TestSplitReplyHoldsReplyLock(t *testing.T) {
 	t.Parallel()
 	second := make(chan struct{})
 	release, unblock := context.WithCancel(t.Context())
@@ -368,18 +372,16 @@ func TestReplyPartsHoldReplyLock(t *testing.T) {
 	in := receive(t, h.ctx, rec.messages)
 	done := make(chan error, 1)
 	go func() {
-		_, err := in.ReplyTextParts(h.ctx, "ab", 1)
-		done <- err
+		done <- in.Reply(h.ctx, youdubot.Text("ab"), youdubot.WithSplit(1))
 	}()
 	receive(t, h.ctx, second)
 	ctx, cancel := context.WithTimeout(h.ctx, 100*time.Millisecond)
 	defer cancel()
 	// The first reply ACK arrived, but the continuation is still pending.
 	copied := *in
-	result, err := copied.ReplyTextParts(ctx, "cd", 1)
+	err := copied.Reply(ctx, youdubot.Text("cd"), youdubot.WithSplit(1))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
-	assert.Empty(t, result)
+	requireNotAttempted(t, err)
 	unblock()
 	require.NoError(t, receive(t, h.ctx, done))
 	h.sendBarrier(t)

@@ -25,7 +25,7 @@ func TestSessionErrorOmitsServerMetadata(t *testing.T) {
 			Cmd: cmd, Headers: wire.Headers{ReqID: "private-id"},
 			Code: &code, Msg: "private detail",
 		}
-		err := new(Client).handle(new(conn), frame, nil, Handlers{})
+		err := new(Client).handle(new(conn), frame, nil)
 		var rejected *ProtocolError
 		require.ErrorAs(t, err, &rejected)
 		assert.Equal(t, "session", rejected.Command)
@@ -46,12 +46,10 @@ func TestOperationsDuringConnectionChanges(t *testing.T) {
 		ops := []func(context.Context) error{
 			c.WaitReady,
 			func(ctx context.Context) error {
-				_, err := c.Send(ctx, to, Text("hello"))
-				return err
+				return c.Send(ctx, to, Text("hello"))
 			},
 			func(ctx context.Context) error {
-				_, err := c.SendTextParts(ctx, to, "ab", 1)
-				return err
+				return c.Send(ctx, to, Text("ab"), WithSplit(1))
 			},
 			func(ctx context.Context) error {
 				_, err := c.Upload(ctx, MediaFile, "file", http.NoBody)
@@ -98,16 +96,17 @@ func TestLegacyCallbackOrder(t *testing.T) {
 		d := newDispatcher(t.Context(), 6, 6, nil)
 		release := make(chan struct{})
 		seen := make(chan string, 6)
-		h := Handlers{
-			Message: func(_ context.Context, in *Incoming) {
-				if in.Message.ID == "first" {
-					<-release
-				}
-				seen <- in.Message.ID
-			},
-			Event: func(_ context.Context, e *Event) { seen <- e.Title },
-		}
 		c, cn := new(Client), new(conn)
+		onMessage := func(_ context.Context, in *Incoming) error {
+			if in.ID == "first" {
+				<-release
+			}
+			seen <- in.ID
+			return nil
+		}
+		c.OnMessage(onMessage)
+		c.OnAmbient(onMessage)
+		c.OnSession(func(_ context.Context, e *SessionEvent) error { seen <- e.Title; return nil })
 		for _, f := range []wire.Frame{
 			callback(`{"msgId":"first","chatType":"single","from":{"userId":42}}`),
 			callback(`{"msgId":"no-type","chatId":"42","from":{"userId":42}}`),
@@ -116,7 +115,7 @@ func TestLegacyCallbackOrder(t *testing.T) {
 			callback(`{"msgId":"complete","chatType":"single","chatId":"42","from":{"userId":42}}`),
 			callback(`{"msgId":"other","chatType":"single","from":{"userId":43}}`),
 		} {
-			assert.NoError(t, c.handle(cn, f, d, h))
+			assert.NoError(t, c.handle(cn, f, d))
 		}
 		// Only sender 43 can make progress while the first callback is blocked.
 		synctest.Wait()
@@ -135,17 +134,15 @@ func TestFallbackBeforeWrite(t *testing.T) {
 
 	// The client stopped between receiving the reply ACK and acquiring
 	// a connection for the direct send.
-	in := &Incoming{client: &Client{exitErr: context.Canceled}, replyChat: SingleChat("42")}
-	reply := DeliveryResult{Command: wire.CmdRespond, RequestID: "cb", AckCode: new(CodeContextMissing)}
+	in := &Incoming{client: &Client{exitErr: context.Canceled}, route: SingleChat("42")}
 	rejection := &ProtocolError{Command: wire.CmdRespond, Code: CodeContextMissing}
-	result, err := in.sendFallback(t.Context(), wire.Outbound{}, reply, rejection)
-	require.Equal(t, reply, result)
-	assert.Equal(t, Rejected, result.Outcome())
-	assert.False(t, result.FallbackAttempted)
-	var failure *FallbackError
-	require.ErrorAs(t, err, &failure)
-	assert.Same(t, rejection, failure.Reply)
-	assert.ErrorIs(t, failure.Send, ErrClosed)
+	receipt, failure := in.sendFallback(t.Context(), wire.Outbound{}, &DeliveryError{Outcome: Rejected, RequestID: "cb", Err: rejection})
+	assert.Zero(t, receipt)
+	require.NotNil(t, failure)
+	assert.Equal(t, Rejected, failure.Outcome)
+	assert.Equal(t, "cb", failure.RequestID)
+	assert.ErrorIs(t, failure, rejection)
+	assert.ErrorIs(t, failure, ErrClosed)
 }
 
 func TestCanceledBeforeWriteReleasesWaiter(t *testing.T) {
@@ -154,9 +151,9 @@ func TestCanceledBeforeWriteReleasesWaiter(t *testing.T) {
 	w := cn.acks.expect("callback")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	result, err := cn.roundTrip(ctx, wire.CmdRespond, w, wire.Outbound{}, time.Second)
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, NotAttempted, result.Outcome())
+	_, failure := cn.roundTrip(ctx, wire.CmdRespond, w, wire.Outbound{}, time.Second)
+	require.ErrorIs(t, failure, context.Canceled)
+	assert.Equal(t, NotAttempted, failure.Outcome)
 	assert.Empty(t, cn.acks.waiting)
 	assert.Zero(t, cn.acks.late)
 	assert.NotNil(t, cn.acks.expect("callback"))
@@ -187,10 +184,10 @@ func TestWriteFailureMarksDeliveryUnknown(t *testing.T) {
 	connCtx, cancelConn := context.WithCancelCause(ctx)
 	defer cancelConn(nil)
 	cn := &conn{ws: ws, ctx: connCtx, cancel: cancelConn}
-	result, err := cn.roundTrip(ctx, wire.CmdSend, cn.acks.expect("request-1"), wire.Outbound{}, time.Second)
-	require.ErrorIs(t, err, ErrDeliveryUnknown)
-	assert.Equal(t, DeliveryResult{Command: wire.CmdSend, RequestID: "request-1"}, result)
-	assert.Equal(t, Unknown, result.Outcome())
-	assert.ErrorIs(t, context.Cause(cn.ctx), err)
+	_, failure := cn.roundTrip(ctx, wire.CmdSend, cn.acks.expect("request-1"), wire.Outbound{}, time.Second)
+	require.ErrorIs(t, failure, ErrDeliveryUnknown)
+	assert.Equal(t, "request-1", failure.RequestID)
+	assert.Equal(t, Unknown, failure.Outcome)
+	assert.ErrorIs(t, context.Cause(cn.ctx), failure.Err)
 	assert.Empty(t, cn.acks.waiting)
 }

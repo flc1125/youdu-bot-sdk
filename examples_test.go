@@ -43,12 +43,18 @@ func TestExampleReply(t *testing.T) {
 		assert.ElementsMatch(t, []string{"mention", "direct"}, ids)
 		s.confirmBarrier()
 	}, nil)
-	rec := newRecorder()
-	h := start(t, server, rec.handlers())
-	for range 6 {
-		onMessage(h.ctx, receive(t, h.ctx, rec.messages))
+	client := newClient(t, server)
+	handled := make(chan error, 6)
+	client.OnMessage(func(ctx context.Context, in *youdubot.Incoming) error {
+		handled <- acknowledge(ctx, in)
+		return nil
+	})
+	h := run(t, client, handlers{})
+	for range 2 {
+		require.NoError(t, receive(t, h.ctx, handled))
 	}
 	h.sendBarrier(t)
+	assert.Empty(t, handled)
 }
 
 func TestExampleNotify(t *testing.T) {
@@ -99,15 +105,13 @@ func TestExampleNotifyUnknown(t *testing.T) {
 func TestExampleEventsOnly(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	handlers := sessionEvents(slog.New(slog.NewJSONHandler(&output, nil)))
-	require.Nil(t, handlers.Message)
-	require.NotNil(t, handlers.Event)
-	e := &youdubot.Event{Type: youdubot.EventSessionCreate, Chat: youdubot.GroupChat("room"), Title: "private"}
-	handlers.Event(t.Context(), e)
+	handle := logSessionUpdates(slog.New(slog.NewJSONHandler(&output, nil)))
+	e := &youdubot.SessionEvent{Type: youdubot.EventSessionCreate, Chat: youdubot.GroupChat("room"), Title: "private"}
+	require.NoError(t, handle(t.Context(), e))
 	assert.Empty(t, output.String())
 	e.Type = youdubot.EventSessionUpdate
 	e.Version = 7
-	handlers.Event(t.Context(), e)
+	require.NoError(t, handle(t.Context(), e))
 	var record map[string]any
 	require.NoError(t, json.Unmarshal(output.Bytes(), &record))
 	assert.Equal(t, "room", record["chat_id"])
@@ -115,7 +119,7 @@ func TestExampleEventsOnly(t *testing.T) {
 	assert.NotContains(t, output.String(), "private")
 }
 
-func TestExampleDocumentPages(t *testing.T) {
+func TestExampleDocuments(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
 	h, reader := startKB(t, func(w http.ResponseWriter, r *http.Request) {
@@ -153,39 +157,6 @@ func TestExampleDocumentPages(t *testing.T) {
 	assert.EqualValues(t, 4, calls.Load())
 }
 
-func TestHandbookWithoutRequestID(t *testing.T) {
-	t.Parallel()
-	server := newFakeServer(t, func(s fakeSocket) {
-		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("", `{"chatType":"single","chatId":"42","from":{"userId":"42"},"text":{"content":"/handbook"}}`) {
-			s.confirmBarrier()
-		}
-	}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected query without reply context") })
-	rec := newRecorder()
-	h := start(t, server, rec.handlers())
-	require.NoError(t, replyWithHandbookTitle(h.ctx, receive(t, h.ctx, rec.messages), "guide"))
-	h.sendBarrier(t)
-}
-
-func TestExampleKnowledgeBaseEdited(t *testing.T) {
-	t.Parallel()
-	const direct = `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`
-	server := newFakeServer(t, func(s fakeSocket) {
-		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("cb", direct) {
-			s.confirmBarrier()
-		}
-	}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected query for edited callback") })
-	rec := newRecorder()
-	h := start(t, server, rec.handlers())
-	in := receive(t, h.ctx, rec.messages)
-	in.Message.Chat.ID = "43"
-	require.NoError(t, replyWithHandbookTitle(h.ctx, in, "guide"))
-	in.Message.Sender.UserID = "43"
-	require.NoError(t, replyWithHandbookTitle(h.ctx, in, "guide"))
-	in.Message.Chat.ID = "42"
-	require.NoError(t, replyWithHandbookTitle(h.ctx, in, "guide"))
-	h.sendBarrier(t)
-}
-
 func TestExampleKnowledgeBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -196,13 +167,6 @@ func TestExampleKnowledgeBase(t *testing.T) {
 		{"direct", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, true, false},
 		{"denied", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, true, true},
 		{"group", `{"chatType":"group","chatId":"room","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
-		{"ambiguous legacy chat", `{"chatId":"room","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
-		{"missing type", `{"chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
-		{"missing id", `{"chatType":"single","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
-		{"missing both", `{"from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
-		{"unknown type", `{"chatType":"channel","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
-		{"different sender", `{"chatType":"single","chatId":"43","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
-		{"revoked", `{"chatType":"single","chatId":"42","from":{"userId":42},"msgType":"revoke","text":{"content":"/handbook"}}`, false, false},
 		{"other command", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/help"}}`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -234,7 +198,7 @@ func TestExampleKnowledgeBase(t *testing.T) {
 			}))
 			rec := newRecorder()
 			h := start(t, server, rec.handlers())
-			err := replyWithHandbookTitle(h.ctx, receive(t, h.ctx, rec.messages), "guide")
+			err := handbook("guide")(h.ctx, receive(t, h.ctx, rec.messages))
 			if tc.denied {
 				var denied *youdubot.QueryError
 				require.ErrorAs(t, err, &denied)

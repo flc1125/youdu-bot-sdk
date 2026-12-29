@@ -35,42 +35,43 @@ func TestInvalidMessageContent(t *testing.T) {
 		{"nil media", (*youdubot.Media)(nil), "content is nil"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sent, err := h.client.Send(h.ctx, in.Message.Chat, tc.content)
+			err := h.client.Send(h.ctx, in.Chat, tc.content)
 			require.ErrorContains(t, err, tc.want)
-			assert.Zero(t, sent)
-			reply, err := in.Reply(h.ctx, tc.content, youdubot.WithFallback())
+			requireNotAttempted(t, err)
+			err = in.Reply(h.ctx, tc.content, youdubot.WithFallback())
 			require.ErrorContains(t, err, tc.want)
-			assert.Zero(t, reply)
+			requireNotAttempted(t, err)
 		})
 	}
-	reply, err := in.Reply(h.ctx, youdubot.Text("ignored"), youdubot.WithFallback(), nil)
+	err := in.Reply(h.ctx, youdubot.Text("ignored"), youdubot.WithFallback(), nil)
 	require.ErrorContains(t, err, "option is nil")
-	assert.Zero(t, reply)
+	requireNotAttempted(t, err)
+	err = h.client.Send(h.ctx, in.Chat, youdubot.Text("ignored"), youdubot.WithReceipts(nil))
+	require.ErrorContains(t, err, "receipts destination is nil")
+	requireNotAttempted(t, err)
 	valid := youdubot.Text("valid \uFFFD")
-	_, err = h.client.Send(h.ctx, youdubot.SingleChat("barrier"), &valid)
+	err = h.client.Send(h.ctx, youdubot.SingleChat("barrier"), &valid)
 	require.NoError(t, err)
 }
 
 func TestDeliveryLabels(t *testing.T) {
 	t.Parallel()
-	for i, label := range []string{"not_attempted", "unknown", "rejected", "accepted", "DeliveryOutcome(4)"} {
+	for i, label := range []string{"not_attempted", "unknown", "rejected", "DeliveryOutcome(3)"} {
 		assert.Equal(t, label, youdubot.DeliveryOutcome(i).String())
 	}
 }
 
-func TestDeliveryOutcome(t *testing.T) {
+func TestDeliveryErrorOmitsServerMessages(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		result youdubot.DeliveryResult
-		want   youdubot.DeliveryOutcome
-	}{
-		{youdubot.DeliveryResult{}, youdubot.NotAttempted},
-		{youdubot.DeliveryResult{RequestID: "a"}, youdubot.Unknown},
-		{youdubot.DeliveryResult{RequestID: "b", AckCode: new(403)}, youdubot.Rejected},
-		{youdubot.DeliveryResult{RequestID: "c", AckCode: new(0)}, youdubot.Accepted},
-	} {
-		assert.Equal(t, tc.want, tc.result.Outcome())
-	}
+	cause := &youdubot.ProtocolError{Command: "send_msg", Code: 403, Message: "private detail"}
+	err := &youdubot.DeliveryError{Outcome: youdubot.Rejected, RequestID: "id", Part: 2, Err: cause}
+	assert.ErrorIs(t, err, cause)
+	assert.ErrorContains(t, err, "part 2")
+	assert.ErrorContains(t, err, "403")
+	assert.NotContains(t, err.Error(), "private")
+	data, marshalErr := json.Marshal(err)
+	require.NoError(t, marshalErr)
+	assert.NotContains(t, string(data), "private")
 }
 
 func TestConcurrentDeliveryOutcome(t *testing.T) {
@@ -99,40 +100,32 @@ func TestConcurrentDeliveryOutcome(t *testing.T) {
 	}, nil)
 	client := newClient(t, server)
 	youdubot.SetBackoff(client, func(int) time.Duration { return time.Hour })
-	h := run(t, client, youdubot.Handlers{})
-	type delivery struct {
-		result youdubot.DeliveryResult
-		err    error
-	}
-	done := make(chan delivery, 1)
+	h := run(t, client, handlers{})
+	done := make(chan error, 1)
 	to := youdubot.SingleChat("42")
-	go func() {
-		result, err := client.Send(h.ctx, to, youdubot.Text("first"))
-		done <- delivery{result, err}
-	}()
+	go func() { done <- client.Send(h.ctx, to, youdubot.Text("first")) }()
 	id := receive(t, h.ctx, firstID)
-	b, err := client.Send(h.ctx, to, youdubot.Text("second"))
-	a := receive(t, h.ctx, done)
+	secondErr := client.Send(h.ctx, to, youdubot.Text("second"))
+	firstErr := receive(t, h.ctx, done)
+	first, second := deliveryFailure(t, firstErr), deliveryFailure(t, secondErr)
 
-	assert.Equal(t, id, a.result.RequestID)
-	assert.Equal(t, receive(t, h.ctx, secondID), b.RequestID)
-	assert.NotEqual(t, a.result.RequestID, b.RequestID)
-	require.Equal(t, youdubot.Unknown, a.result.Outcome())
-	assert.Nil(t, a.result.AckCode)
-	assert.ErrorIs(t, a.err, youdubot.ErrDeliveryUnknown)
-	session, ok := errors.AsType[*youdubot.ProtocolError](a.err)
+	assert.Equal(t, id, first.RequestID)
+	assert.Equal(t, receive(t, h.ctx, secondID), second.RequestID)
+	assert.NotEqual(t, first.RequestID, second.RequestID)
+	assert.Equal(t, youdubot.Unknown, first.Outcome)
+	assert.ErrorIs(t, firstErr, youdubot.ErrDeliveryUnknown)
+	session, ok := errors.AsType[*youdubot.ProtocolError](firstErr)
 	require.True(t, ok)
 	assert.Equal(t, "session", session.Command)
-	require.Equal(t, youdubot.Rejected, b.Outcome())
-	assert.Equal(t, new(youdubot.CodeTokenInvalid), b.AckCode)
-	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
-	rejected, ok := errors.AsType[*youdubot.ProtocolError](err)
+	assert.Equal(t, youdubot.Rejected, second.Outcome)
+	assert.NotErrorIs(t, secondErr, youdubot.ErrDeliveryUnknown)
+	rejected, ok := errors.AsType[*youdubot.ProtocolError](secondErr)
 	require.True(t, ok)
 	assert.Equal(t, "send_msg", rejected.Command)
-	t.Logf("A %s unacknowledged, B %s ACK %d", a.result.RequestID, b.RequestID, rejected.Code)
+	assert.Equal(t, youdubot.CodeTokenInvalid, rejected.Code)
 }
 
-func TestDeliveryResult(t *testing.T) {
+func TestDelivery(t *testing.T) {
 	t.Parallel()
 	t.Run("acknowledged", testAcknowledged)
 	t.Run("late ACK and disconnect", testUnknownDelivery)
@@ -161,45 +154,30 @@ func testAcknowledged(t *testing.T) {
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
-	reply, err := in.Reply(h.ctx, youdubot.Text("hello"))
-	require.NoError(t, err)
-	assert.Equal(t, "respond_msg", reply.Command)
-	assert.Equal(t, youdubot.Accepted, reply.Outcome())
-	assert.Equal(t, "callback", reply.RequestID)
-	require.NotNil(t, reply.AckCode)
-	assert.Zero(t, *reply.AckCode)
-	assert.Equal(t, "9007199254740993", reply.MessageID)
-	assert.Equal(t, "uid", reply.MessageUID)
-	encoded, err := json.Marshal(reply)
-	require.NoError(t, err)
-	assert.NotContains(t, string(encoded), "private")
-	assert.NotContains(t, string(encoded), "session")
+	// Receipts accumulate across calls that share a destination.
+	var receipts []youdubot.Receipt
+	keep := youdubot.WithReceipts(&receipts)
+	require.NoError(t, in.Reply(h.ctx, youdubot.Text("hello"), keep))
+	assert.Equal(t, youdubot.Receipt{RequestID: "callback", MessageID: "9007199254740993", MessageUID: "uid"}, only(t, receipts))
+	require.NoError(t, h.client.Send(h.ctx, in.Chat, youdubot.Text("ok"), keep))
+	require.Len(t, receipts, 2)
+	assert.Regexp(t, `^send_msg_`, receipts[1].RequestID)
+	assert.Empty(t, receipts[1].MessageID)
+	assert.Empty(t, receipts[1].MessageUID)
 
-	sent, err := h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("ok"))
-	require.NoError(t, err)
-	assert.False(t, sent.FallbackAttempted)
-	assert.Equal(t, "send_msg", sent.Command)
-	assert.Regexp(t, `^send_msg_`, sent.RequestID)
-	require.NotNil(t, sent.AckCode)
-	assert.Zero(t, *sent.AckCode)
-	assert.Empty(t, sent.MessageID)
-	assert.Empty(t, sent.MessageUID)
-
-	rejected, err := h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("no"))
+	err := h.client.Send(h.ctx, in.Chat, youdubot.Text("no"), keep)
 	perr, ok := errors.AsType[*youdubot.ProtocolError](err)
 	require.True(t, ok)
 	assert.Equal(t, 403, perr.Code)
-	require.NotNil(t, rejected.AckCode)
-	assert.Equal(t, 403, *rejected.AckCode)
+	assert.Equal(t, youdubot.Rejected, deliveryFailure(t, err).Outcome)
 	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 
 	ctx, cancel := context.WithCancel(h.ctx)
 	cancel()
-	unsent, err := h.client.Send(ctx, in.Message.Chat, youdubot.Text("canceled"))
+	err = h.client.Send(ctx, in.Chat, youdubot.Text("canceled"), keep)
 	assert.ErrorIs(t, err, context.Canceled)
-	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
-	assert.Empty(t, unsent)
-	assert.Equal(t, youdubot.NotAttempted, unsent.Outcome())
+	requireNotAttempted(t, err)
+	assert.Len(t, receipts, 2, "a failed send leaves no receipt")
 }
 
 func testUnknownDelivery(t *testing.T) {
@@ -227,21 +205,19 @@ func testUnknownDelivery(t *testing.T) {
 	youdubot.SetBackoff(client, func(int) time.Duration { return time.Hour })
 	h := run(t, client, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
-	first, err := client.Send(h.ctx, in.Message.Chat, youdubot.Text("timeout"))
+	err := client.Send(h.ctx, in.Chat, youdubot.Text("timeout"))
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Nil(t, first.AckCode)
-	assert.Equal(t, youdubot.Unknown, first.Outcome())
+	first := deliveryFailure(t, err)
+	assert.Equal(t, youdubot.Unknown, first.Outcome)
 	assert.NotEmpty(t, first.RequestID)
-	second, err := client.Send(h.ctx, in.Message.Chat, youdubot.Text("rejected"))
-	require.Error(t, err)
+	second := deliveryFailure(t, client.Send(h.ctx, in.Chat, youdubot.Text("rejected")))
+	assert.Equal(t, youdubot.Rejected, second.Outcome)
 	assert.NotEqual(t, first.RequestID, second.RequestID)
-	require.NotNil(t, second.AckCode)
-	assert.Equal(t, 403, *second.AckCode)
-	assert.Empty(t, second.MessageID)
-	last, err := in.Reply(h.ctx, youdubot.Text("disconnect"))
+	err = in.Reply(h.ctx, youdubot.Text("disconnect"))
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
-	assert.Equal(t, youdubot.Unknown, last.Outcome())
-	assert.Equal(t, youdubot.DeliveryResult{Command: "respond_msg", RequestID: "cb"}, last)
+	last := deliveryFailure(t, err)
+	assert.Equal(t, youdubot.Unknown, last.Outcome)
+	assert.Equal(t, "cb", last.RequestID)
 }

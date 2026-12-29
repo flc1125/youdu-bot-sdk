@@ -56,6 +56,19 @@ func (c Chat) validate() error {
 	return nil
 }
 
+// normalizeChatType accepts the spellings used across server versions for both
+// messages and events. It preserves unfamiliar values.
+func normalizeChatType(s string) ChatType {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "single", "direct":
+		return ChatSingle
+	case "group", "groupchat":
+		return ChatGroup
+	default:
+		return ChatType(s)
+	}
+}
+
 // Sender identifies the sender of an incoming [Message].
 type Sender struct {
 	// UserID is the sender's Youdu user ID.
@@ -81,8 +94,9 @@ const (
 	MessageAudio MessageType = "audio"
 	// MessageVideo identifies a video message.
 	MessageVideo MessageType = "video"
-	// MessageRevoke identifies a revocation notice. Only Raw may contain stale content.
-	MessageRevoke MessageType = "revoke"
+
+	// messageRevoke marks a callback to deliver as a Revocation.
+	messageRevoke MessageType = "revoke"
 )
 
 // Quote describes a message referenced by the current sender.
@@ -109,7 +123,8 @@ type Message struct {
 	// Type identifies the message kind.
 	Type MessageType
 	// Chat preserves the callback's chat ID and type. Missing fields have
-	// their zero values. Use [Incoming.DirectPeer] to verify a direct chat.
+	// their zero values. In [Client.OnMessage], a [ChatSingle] type means that
+	// the server explicitly identified a direct chat with the sender.
 	Chat Chat
 	// Sender identifies the sender.
 	Sender Sender
@@ -130,7 +145,21 @@ type Message struct {
 	Mentioned bool
 	// Time is the server's message creation time, or the zero time if unavailable.
 	Time time.Time
-	// Raw is the original callback body. It may include revoked content.
+	// Raw is the original callback body. A forwarded conversation in it may
+	// include revoked content. The encoding/json package ignores this field.
+	Raw json.RawMessage `json:"-"`
+}
+
+// Revocation is a notice that a message was revoked.
+type Revocation struct {
+	// ID and UID identify the notice as reported by Youdu. UID can be empty.
+	ID, UID string
+	// Chat and Sender are as reported. Missing fields have their zero values.
+	Chat   Chat
+	Sender Sender
+	// Time is the creation time, or zero if unavailable.
+	Time time.Time
+	// Raw is the original callback body. It may include the revoked content.
 	// The encoding/json package ignores this field.
 	Raw json.RawMessage `json:"-"`
 }
@@ -147,8 +176,9 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, Chat, error) {
 	}
 	chat := Chat{ID: string(body.ChatID)}
 	// Preserve unfamiliar strings, but never infer a route from the sender.
-	if len(body.ChatType) > 0 && json.Unmarshal(body.ChatType, &chat.Type) != nil {
-		chat.Type = ChatUnknown
+	var chatType string
+	if len(body.ChatType) > 0 && json.Unmarshal(body.ChatType, &chatType) == nil {
+		chat.Type = normalizeChatType(chatType)
 	}
 	pushed := body.Pushed()
 	m := &Message{
@@ -169,7 +199,7 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, Chat, error) {
 	}
 	decoded := &body.Raw.Decoded
 	if wire.IsRevoke(body.MsgType) || wire.IsRevoke(decoded.MsgType) || wire.IsRevoke(pushed.MsgType) {
-		m.Type = MessageRevoke
+		m.Type = messageRevoke
 		return m, dispatchKey, nil
 	}
 	if chat.Type == ChatGroup {

@@ -2,6 +2,19 @@ package wire
 
 import "encoding/json"
 
+// SessionQuery requests one V5 session page.
+type SessionQuery struct {
+	Cursor string `json:"cursor,omitempty"`
+	Limit  int    `json:"limit"`
+}
+
+// MessageQuery requests one V5 history page.
+type MessageQuery struct {
+	SessionID string `json:"sessionId"`
+	Before    int64  `json:"before"`
+	Limit     int    `json:"limit"`
+}
+
 // Sessions is one V5 session list response. Pointers distinguish null
 // elements from records whose fields all have zero values.
 type Sessions struct {

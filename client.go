@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	v5 "github.com/flc1125/youdu-bot-sdk/internal/v5"
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
@@ -28,16 +29,19 @@ func nilArgument(arg any) bool {
 // Create a Client with [New]. Its methods are safe for concurrent use, and each
 // Client can be started once with [Client.Run] or [Client.Start].
 type Client struct {
-	cfg     config
-	http    *http.Client
-	queries queryAuth
-	log     logQueue
-	backoff func(attempt int) time.Duration
+	cfg      config
+	http     *http.Client
+	v5       *v5.Client
+	log      logQueue
+	handlers handlers
+	backoff  func(attempt int) time.Duration
 
 	mu      sync.Mutex
 	started bool
-	exitErr error // non-nil when the connection loop stops
-	conn    *conn // the current authenticated connection
+	cancel  context.CancelFunc
+	done    chan struct{} // nil before startup, closed after cleanup
+	exitErr error         // non-nil when the connection loop stops
+	conn    *conn         // the current authenticated connection
 	status  Status
 	changed chan struct{} // wakes callers when the connection changes or stops
 }
@@ -67,13 +71,11 @@ type Status struct {
 	RetryCount int
 	// NextRetryAt is the scheduled reconnect time, or zero outside StateRetryWait.
 	NextRetryAt time.Time
-	// Ready reports whether the client currently has an authenticated connection.
-	Ready bool
-	// BotGID is the bot's user ID in the organization, from the most recent authentication.
-	BotGID string
-	// OwnerGID is the user ID of the current bot owner. It is empty when
+	// BotUserID is the bot's user ID in the organization, from the most recent authentication.
+	BotUserID string
+	// OwnerUserID is the user ID of the current bot owner. It is empty when
 	// disconnected or when the current authentication supplied no owner.
-	OwnerGID string
+	OwnerUserID string
 	// LastError is the most recent connection or disconnection error.
 	// A successful authentication clears it.
 	LastError error
@@ -98,13 +100,15 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 		TLSHandshakeTimeout: connectTimeout,
 		IdleConnTimeout:     90 * time.Second,
 	}
+	client := &http.Client{
+		Transport: transport,
+		// Never forward media or V5 credentials to a redirect target.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return &Client{
-		cfg: cfg,
-		http: &http.Client{
-			Transport: transport,
-			// Never forward media or V5 credentials to a redirect target.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		cfg:     cfg,
+		http:    client,
+		v5:      v5.New(client, cfg.ep.http, botID, secret),
 		backoff: retryDelay,
 		changed: make(chan struct{}),
 	}, nil
@@ -123,15 +127,14 @@ func (c *Client) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.status
-	s.Ready = c.conn != nil && c.conn.ctx.Err() == nil
 	switch {
 	case !c.started:
 		s.State = StateIdle
 	case c.exitErr != nil:
 		s.State = StateStopped
-	case s.Ready:
+	case c.conn != nil && c.conn.ctx.Err() == nil:
 		s.State = StateReady
-		s.OwnerGID = c.conn.ownerGID
+		s.OwnerUserID = c.conn.ownerGID
 	case !s.NextRetryAt.IsZero():
 		s.State = StateRetryWait
 	default:
@@ -175,7 +178,7 @@ func (c *Client) setConn(cn *conn, err error) {
 	defer c.mu.Unlock()
 	c.conn = cn
 	if cn != nil {
-		c.status.BotGID = string(cn.gid)
+		c.status.BotUserID = string(cn.gid)
 		c.status.RetryCount = 0
 		c.status.LastError = nil
 	} else if err != nil {

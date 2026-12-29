@@ -11,8 +11,9 @@ import (
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
-// Reply to direct messages and explicit group mentions until interrupted.
-func ExampleIncoming_Reply() {
+// Reply to direct messages and group mentions until interrupted. Errors go to
+// the default logger because no OnError function is registered.
+func ExampleClient_OnMessage() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -26,22 +27,14 @@ func ExampleIncoming_Reply() {
 		slog.Error("invalid config", "error", err)
 		return
 	}
-	err = client.Run(ctx, youdubot.Handlers{Message: onMessage})
-	if err != nil && !errors.Is(err, context.Canceled) {
+	client.OnMessage(acknowledge)
+	if err := client.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("bot stopped", "error", err)
 	}
 }
 
-func onMessage(ctx context.Context, in *youdubot.Incoming) {
-	m := in.Message
-	_, direct := in.DirectPeer()
-	if !in.CanReply() || m.Type == youdubot.MessageRevoke || (!direct && !m.Mentioned) {
-		return
-	}
+func acknowledge(ctx context.Context, in *youdubot.Incoming) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	result, err := in.Reply(ctx, youdubot.Text("Got it"))
-	if err != nil {
-		slog.WarnContext(ctx, "reply failed", "request_id", result.RequestID, "error", err)
-	}
+	return in.Reply(ctx, youdubot.Text("Got it"))
 }

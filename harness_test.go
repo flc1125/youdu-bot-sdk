@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -141,21 +142,72 @@ func newFakeServer(t *testing.T, socket func(fakeSocket), media http.HandlerFunc
 	return fs
 }
 
+// handlers registers callbacks for tests. Message receives every message,
+// whether or not it is addressed to the bot.
+type handlers struct {
+	Message func(context.Context, *youdubot.Incoming)
+	Revoke  func(context.Context, *youdubot.Revocation)
+	Event   func(context.Context, *youdubot.SessionEvent)
+}
+
+func (h handlers) register(c *youdubot.Client) {
+	if h.Message != nil {
+		fn := func(ctx context.Context, in *youdubot.Incoming) error { h.Message(ctx, in); return nil }
+		c.OnMessage(fn)
+		c.OnAmbient(fn)
+	}
+	if h.Revoke != nil {
+		c.OnRevoke(func(ctx context.Context, r *youdubot.Revocation) error { h.Revoke(ctx, r); return nil })
+	}
+	if h.Event != nil {
+		c.OnSession(func(ctx context.Context, e *youdubot.SessionEvent) error { h.Event(ctx, e); return nil })
+	}
+}
+
 // recorder forwards callbacks to channels.
 type recorder struct {
-	messages chan *youdubot.Incoming
-	events   chan *youdubot.Event
+	messages    chan *youdubot.Incoming
+	revocations chan *youdubot.Revocation
+	events      chan *youdubot.SessionEvent
 }
 
 func newRecorder() recorder {
-	return recorder{messages: make(chan *youdubot.Incoming, 16), events: make(chan *youdubot.Event, 16)}
+	return recorder{
+		messages:    make(chan *youdubot.Incoming, 16),
+		revocations: make(chan *youdubot.Revocation, 16),
+		events:      make(chan *youdubot.SessionEvent, 16),
+	}
 }
 
-func (r recorder) handlers() youdubot.Handlers {
-	return youdubot.Handlers{
+func (r recorder) handlers() handlers {
+	return handlers{
 		Message: func(_ context.Context, in *youdubot.Incoming) { r.messages <- in },
-		Event:   func(_ context.Context, e *youdubot.Event) { r.events <- e },
+		Revoke:  func(_ context.Context, n *youdubot.Revocation) { r.revocations <- n },
+		Event:   func(_ context.Context, e *youdubot.SessionEvent) { r.events <- e },
 	}
+}
+
+// deliveryFailure checks that a failed send or reply reports a DeliveryError.
+func deliveryFailure(t *testing.T, err error) *youdubot.DeliveryError {
+	t.Helper()
+	failure, ok := errors.AsType[*youdubot.DeliveryError](err)
+	require.True(t, ok, "got %v", err)
+	return failure
+}
+
+func requireNotAttempted(t *testing.T, err error) {
+	t.Helper()
+	failure := deliveryFailure(t, err)
+	assert.Equal(t, youdubot.NotAttempted, failure.Outcome)
+	assert.Empty(t, failure.RequestID)
+	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+}
+
+// only returns the receipt of a delivery that wrote one message.
+func only(t *testing.T, receipts []youdubot.Receipt) youdubot.Receipt {
+	t.Helper()
+	require.Len(t, receipts, 1)
+	return receipts[0]
 }
 
 func receive[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
@@ -178,18 +230,24 @@ type harness struct {
 // sendBarrier pairs with fakeSocket.confirmBarrier after the operation under test.
 func (h harness) sendBarrier(t *testing.T) {
 	t.Helper()
-	_, err := h.client.Send(h.ctx, youdubot.SingleChat("barrier"), youdubot.Text("done"))
+	err := h.client.Send(h.ctx, youdubot.SingleChat("barrier"), youdubot.Text("done"))
 	require.NoError(t, err)
 }
 
 // start creates a client and runs it in the background until the test ends.
-func start(t *testing.T, server *fakeServer, h youdubot.Handlers, opts ...youdubot.Option) harness {
+func start(t *testing.T, server *fakeServer, h handlers, opts ...youdubot.Option) harness {
 	t.Helper()
 	return run(t, newClient(t, server, opts...), h)
 }
 
 // newClient creates a client for server, with the reconnect backoff shortened to milliseconds.
 func newClient(t *testing.T, server *fakeServer, opts ...youdubot.Option) *youdubot.Client {
+	t.Helper()
+	return newUnloggedClient(t, server, append([]youdubot.Option{youdubot.WithLogger(slog.New(slog.DiscardHandler))}, opts...)...)
+}
+
+// newUnloggedClient leaves the logger unset, so problems reach slog.Default.
+func newUnloggedClient(t *testing.T, server *fakeServer, opts ...youdubot.Option) *youdubot.Client {
 	t.Helper()
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
@@ -202,14 +260,15 @@ func newClient(t *testing.T, server *fakeServer, opts ...youdubot.Option) *youdu
 	return client
 }
 
-func run(t *testing.T, client *youdubot.Client, h youdubot.Handlers) harness {
+func run(t *testing.T, client *youdubot.Client, h handlers) harness {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	h.register(client)
 	result := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		result <- client.Run(ctx, h)
+		result <- client.Run(ctx)
 	}()
 	t.Cleanup(func() {
 		cancel()

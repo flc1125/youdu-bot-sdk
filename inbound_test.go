@@ -22,10 +22,24 @@ func replayFixture(t *testing.T, name string) *youdubot.Message {
 
 func replayMessage(t *testing.T, body string) *youdubot.Message {
 	t.Helper()
-	return replayIncoming(t, body).Message
+	return &replayIncoming(t, body).Message
 }
 
 func replayIncoming(t *testing.T, body string) *youdubot.Incoming {
+	t.Helper()
+	rec, h := replay(t, body)
+	in := receive(t, h.ctx, rec.messages)
+	require.Equal(t, body, string(in.Raw))
+	return in
+}
+
+func replayRevocation(t *testing.T, body string) *youdubot.Revocation {
+	t.Helper()
+	rec, h := replay(t, body)
+	return receive(t, h.ctx, rec.revocations)
+}
+
+func replay(t *testing.T, body string) (recorder, harness) {
 	t.Helper()
 	require.True(t, json.Valid([]byte(body)))
 	server := newFakeServer(t, func(s fakeSocket) {
@@ -34,10 +48,7 @@ func replayIncoming(t *testing.T, body string) *youdubot.Incoming {
 		}
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, rec.handlers())
-	in := receive(t, h.ctx, rec.messages)
-	require.Equal(t, body, string(in.Message.Raw))
-	return in
+	return rec, start(t, server, rec.handlers())
 }
 
 func TestMixedMedia(t *testing.T) {
@@ -135,13 +146,13 @@ func TestMentionList(t *testing.T) {
 
 func TestRevokeCallback(t *testing.T) {
 	t.Parallel()
-	m := replayFixture(t, "msgtype20-revoke")
-	assert.Equal(t, youdubot.MessageRevoke, m.Type)
-	assert.Equal(t, "fixture-msg-20", m.ID)
-	assert.Equal(t, "Erin", m.Sender.Name)
-	assert.Empty(t, m.Text)
-	assert.Contains(t, string(m.Raw), "这条原消息可能被保留")
-	encoded, err := json.Marshal(m)
+	data, err := os.ReadFile("testdata/msgtype20-revoke.json")
+	require.NoError(t, err)
+	r := replayRevocation(t, strings.TrimSpace(string(data)))
+	assert.Equal(t, "fixture-msg-20", r.ID)
+	assert.Equal(t, "Erin", r.Sender.Name)
+	assert.Contains(t, string(r.Raw), "这条原消息可能被保留")
+	encoded, err := json.Marshal(r)
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), "fixture-msg-20")
 	assert.NotContains(t, string(encoded), "这条原消息可能被保留")
@@ -153,15 +164,8 @@ func TestRevokeCallback(t *testing.T) {
 		`"raw":{"decoded":{"msgType":10,"atUser":[1,6463898],"reference":{"sender":71}},"push":{"Msg":{"msgType":"20"}}}`,
 		`"raw":{"decoded":{"msgType":12,"list":[]},"push":{"Msg":{"msgType":31}}}`,
 	} {
-		m = replayMessage(t, `{"chatType":"group","text":{"content":"stale"},"image":{"mediaId":"i"},`+fields+`}`)
-		assert.Equal(t, youdubot.MessageRevoke, m.Type)
-		assert.Empty(t, m.Text)
-		assert.Empty(t, m.Media)
-		assert.Nil(t, m.Quote)
-		assert.Nil(t, m.Merged)
-		assert.False(t, m.Mentioned)
-		assert.False(t, m.MentionedAll)
-		assert.Empty(t, m.MentionedUserIDs)
+		r = replayRevocation(t, `{"chatId":"g","chatType":"group","text":{"content":"stale"},"image":{"mediaId":"i"},`+fields+`}`)
+		assert.Equal(t, youdubot.GroupChat("g"), r.Chat)
 	}
 }
 
@@ -186,12 +190,12 @@ func TestUnknownChatType(t *testing.T) {
 	}, nil)
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
-	m := receive(t, h.ctx, rec.messages).Message
+	m := &receive(t, h.ctx, rec.messages).Message
 	require.Equal(t, youdubot.ChatType("channel"), m.Chat.Type)
 	assert.Equal(t, youdubot.MessageType("sticker"), m.Type)
-	_, err := h.client.Send(h.ctx, m.Chat, youdubot.Text("skip"))
+	err := h.client.Send(h.ctx, m.Chat, youdubot.Text("skip"))
 	require.ErrorContains(t, err, "chat type")
-	_, err = h.client.Send(h.ctx, youdubot.GroupChat("known"), youdubot.Text("ok"))
+	err = h.client.Send(h.ctx, youdubot.GroupChat("known"), youdubot.Text("ok"))
 	require.NoError(t, err)
 	m = replayMessage(t, `{"from":{"userId":"42"},"text":{"content":"legacy"}}`)
 	assert.Equal(t, youdubot.Chat{}, m.Chat)

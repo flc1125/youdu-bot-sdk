@@ -68,7 +68,6 @@ func TestNewConfig(t *testing.T) {
 	assert.Zero(t, cfg.startupTimeout)
 	assert.Equal(t, 16, cfg.maxConcurrency)
 	assert.Equal(t, 256, cfg.queueSize)
-	assert.NotNil(t, cfg.logger)
 	assert.NotEmpty(t, cfg.device.Platform)
 
 	cfg, err = newConfig("youdu.example.com", "bot", "secret", []Option{
@@ -87,7 +86,6 @@ func TestNewConfig(t *testing.T) {
 	assert.Equal(t, 45*time.Second, cfg.startupTimeout)
 	assert.Equal(t, 4, cfg.maxConcurrency)
 	assert.Equal(t, 8, cfg.queueSize)
-	assert.NotNil(t, cfg.logger)
 	assert.Equal(t, "bot-host", cfg.device.DisplayName)
 	assert.NotEmpty(t, cfg.device.Platform)
 
@@ -100,6 +98,7 @@ func TestNewConfig(t *testing.T) {
 		{"bot", "secret", []Option{WithQueueSize(8), nil}},
 		{"bot", "secret", []Option{WithUploadBufferLimit(-1)}},
 		{"bot", "secret", []Option{WithQueueSize(0)}},
+		{"bot", "secret", []Option{WithMaxFrameSize(0)}},
 		{"bot", "secret", []Option{WithMaxConcurrency(-1)}},
 		{"bot", "secret", []Option{WithHeartbeat(time.Second, 0)}},
 		{"bot", "secret", []Option{WithAckTimeout(-time.Second)}},

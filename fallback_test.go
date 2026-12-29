@@ -1,6 +1,7 @@
 package youdubot_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,23 +13,6 @@ import (
 
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
-
-func TestFallbackErrorOmitsServerMessages(t *testing.T) {
-	t.Parallel()
-	reply := &youdubot.ProtocolError{Command: "respond_msg", Code: 1202, Message: "private reply detail"}
-	send := &youdubot.ProtocolError{Command: "send_msg", Code: 403, Message: "private send detail"}
-	err := &youdubot.FallbackError{Reply: reply, Send: send}
-	assert.ErrorIs(t, err, send)
-	assert.Contains(t, err.Error(), "respond_msg")
-	assert.Contains(t, err.Error(), "1202")
-	assert.Contains(t, err.Error(), "send_msg")
-	assert.Contains(t, err.Error(), "403")
-	assert.NotContains(t, err.Error(), "private")
-	data, marshalErr := json.Marshal(err)
-	require.NoError(t, marshalErr)
-	assert.NotContains(t, string(data), "private")
-	assert.NotContains(t, string(data), `"Message"`)
-}
 
 func TestReplyFallbackIsPerCall(t *testing.T) {
 	t.Parallel()
@@ -49,19 +33,17 @@ func TestReplyFallbackIsPerCall(t *testing.T) {
 	h := start(t, server, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
 	// Repeating the option still allows only one direct send, even on another 1202.
-	first, err := in.Reply(h.ctx, youdubot.Text("first"), youdubot.WithFallback(), youdubot.WithFallback())
-	failed, ok := errors.AsType[*youdubot.FallbackError](err)
-	require.True(t, ok)
-	assert.Equal(t, youdubot.CodeContextMissing, failed.Reply.Code)
-	assert.True(t, first.FallbackAttempted)
-	assert.Equal(t, new(youdubot.CodeContextMissing), first.AckCode)
+	err := in.Reply(h.ctx, youdubot.Text("first"), youdubot.WithFallback(), youdubot.WithFallback())
+	require.ErrorContains(t, err, "fallback failed")
+	first := deliveryFailure(t, err)
+	assert.Equal(t, youdubot.Rejected, first.Outcome)
+	assert.NotEqual(t, "cb", first.RequestID)
 
-	second, err := in.Reply(h.ctx, youdubot.Text("second"))
+	err = in.Reply(h.ctx, youdubot.Text("second"))
 	rejected, ok := errors.AsType[*youdubot.ProtocolError](err)
 	require.True(t, ok)
 	assert.Equal(t, youdubot.CodeContextMissing, rejected.Code)
-	assert.False(t, second.FallbackAttempted)
-	assert.Equal(t, "cb", second.RequestID)
+	assert.Equal(t, "cb", deliveryFailure(t, err).RequestID)
 	h.sendBarrier(t)
 }
 
@@ -84,7 +66,7 @@ func TestReplyFallback(t *testing.T) {
 				{name: "missing id", code: 1202, raw: `{"chatType":"single","from":{"userId":"42"}}`},
 				{name: "zero id", code: 1202, raw: `{"chatType":"group","chatId":0}`},
 				{name: "padded id", code: 1202, raw: `{"chatType":"single","chatId":" 42 "}`},
-				{name: "changed chat", code: 1202, changeChat: true},
+				{name: "edited chat", code: 1202, fallback: true, editChat: true},
 				{name: "timeout", timeout: true},
 				{name: "cancel", cancel: true},
 				{name: "disconnect", disconnect: true},
@@ -104,7 +86,7 @@ type fallbackCase struct {
 	fallback   bool
 	sendCode   int
 	raw        string
-	changeChat bool
+	editChat   bool
 	timeout    bool
 	cancel     bool
 	disconnect bool
@@ -169,62 +151,46 @@ func checkFallback(t *testing.T, chat youdubot.Chat, tc fallbackCase) {
 	rec := newRecorder()
 	h := start(t, server, rec.handlers(), youdubot.WithAckTimeout(250*time.Millisecond))
 	in := receive(t, h.ctx, rec.messages)
-	if tc.changeChat {
-		in.Message.Chat = youdubot.SingleChat("elsewhere")
+	if tc.editChat { // Replies still go to the chat that the server supplied.
+		in.Chat = youdubot.SingleChat("elsewhere")
 	}
 	content := youdubot.Media{Kind: youdubot.MediaImage, ID: "picture"}
-	var result youdubot.DeliveryResult
-	if tc.disabled {
-		result, err = in.Reply(ctx, content)
-	} else {
-		result, err = in.Reply(ctx, content, youdubot.WithFallback())
+	var receipts []youdubot.Receipt
+	opts := []youdubot.ReplyOption{youdubot.WithReceipts(&receipts)}
+	if !tc.disabled {
+		opts = append(opts, youdubot.WithFallback())
 	}
-	assert.Equal(t, tc.fallback, result.FallbackAttempted)
-	if tc.fallback {
-		assert.Equal(t, "send_msg", result.Command)
-		assert.NotEqual(t, "cb", result.RequestID)
-	} else {
-		assert.Equal(t, "respond_msg", result.Command)
-		assert.Equal(t, "cb", result.RequestID)
-	}
-	if tc.fallback && err != nil {
-		var failed *youdubot.FallbackError
-		require.ErrorAs(t, err, &failed)
-		assert.Equal(t, youdubot.CodeContextMissing, failed.Reply.Code)
-		assert.ErrorIs(t, err, failed.Send)
-		assert.ErrorContains(t, err, "fallback failed")
-	}
-	switch {
-	case tc.timeout || tc.cancel || tc.disconnect:
-		assert.Equal(t, youdubot.Unknown, result.Outcome())
-		require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
-		assert.Nil(t, result.AckCode)
-		if tc.cancel {
-			assert.ErrorIs(t, err, context.Canceled)
-		}
-		if tc.timeout {
-			assert.ErrorIs(t, err, context.DeadlineExceeded)
-		}
-	case tc.sendCode != 0:
-		assert.Equal(t, youdubot.Rejected, result.Outcome())
-		perr, ok := errors.AsType[*youdubot.ProtocolError](err)
-		require.True(t, ok)
-		assert.Equal(t, tc.sendCode, perr.Code)
-		assert.Equal(t, &tc.sendCode, result.AckCode)
-		assert.Empty(t, result.MessageID)
-	case tc.code != 0 && !tc.fallback:
-		assert.Equal(t, youdubot.Rejected, result.Outcome())
-		perr, ok := errors.AsType[*youdubot.ProtocolError](err)
-		require.True(t, ok)
-		assert.Equal(t, tc.code, perr.Code)
-		assert.Equal(t, &tc.code, result.AckCode)
-	default:
-		require.NoError(t, err)
-		assert.Equal(t, youdubot.Accepted, result.Outcome())
-		assert.Equal(t, new(0), result.AckCode)
+	err = in.Reply(ctx, content, opts...)
+	if err == nil {
+		require.False(t, tc.timeout || tc.cancel || tc.disconnect || tc.sendCode != 0 || tc.code != 0 && !tc.fallback)
+		receipt := only(t, receipts)
+		assert.Equal(t, tc.fallback, receipt.RequestID != "cb")
 		if tc.fallback {
-			assert.Equal(t, "sent", result.MessageID)
+			assert.Equal(t, "sent", receipt.MessageID)
 		}
+		h.sendBarrier(t)
+		return
+	}
+	assert.Empty(t, receipts)
+	failure := deliveryFailure(t, err)
+	assert.Equal(t, 1, failure.Part)
+	assert.Equal(t, tc.fallback, failure.RequestID != "cb")
+	if tc.fallback {
+		assert.ErrorContains(t, err, "fallback failed")
+		assert.ErrorContains(t, err, "1202")
+	}
+	if tc.timeout || tc.cancel || tc.disconnect {
+		assert.Equal(t, youdubot.Unknown, failure.Outcome)
+		require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+		assert.Equal(t, tc.cancel, errors.Is(err, context.Canceled))
+		assert.Equal(t, tc.timeout, errors.Is(err, context.DeadlineExceeded))
+	} else {
+		assert.Equal(t, youdubot.Rejected, failure.Outcome)
+		assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+		// The first protocol error is the one that ended the delivery.
+		rejected, ok := errors.AsType[*youdubot.ProtocolError](err)
+		require.True(t, ok)
+		assert.Equal(t, cmp.Or(tc.sendCode, tc.code), rejected.Code)
 	}
 	h.sendBarrier(t)
 }

@@ -9,83 +9,88 @@ import (
 )
 
 // Run starts the client and blocks until it stops. It is equivalent to
-// [Client.Start] followed by [Run.Wait].
-func (c *Client) Run(ctx context.Context, h Handlers) error {
-	run, err := c.Start(ctx, h)
-	if err != nil {
+// [Client.Start] followed by [Client.Wait].
+func (c *Client) Run(ctx context.Context) error {
+	if err := c.Start(ctx); err != nil {
 		return err
 	}
-	return run.Wait()
+	return c.Wait()
 }
 
-// Run controls the lifetime of a client started with [Client.Start].
-// Its methods are safe to call concurrently.
-type Run struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	err    error
-}
-
-// Stop requests shutdown without waiting for callbacks or cleanup. It is
-// safe to call repeatedly, including from a callback. Use [Run.Wait] outside
-// the callback to wait for cleanup and retrieve the exit error.
-func (r *Run) Stop() { r.cancel() }
-
-// Close calls [Run.Stop] and waits for cleanup, including active callbacks.
-// Repeated calls are safe. Inside a callback, use [Run.Stop] and return.
-func (r *Run) Close() {
-	r.Stop()
-	<-r.done
-}
-
-// Wait blocks until shutdown completes and returns the exit error, including
-// [context.Canceled] when [Run.Stop] or [Run.Close] stops the client.
-// A callback must return before Wait can finish.
-func (r *Run) Wait() error {
-	<-r.done
-	return r.err
-}
-
-// Start waits for the first authenticated connection, then returns a handle
-// while the client dispatches callbacks and reconnects in the background.
-// The supplied context controls the entire lifetime. [WithStartupTimeout]
-// limits only the first authentication, including retries.
+// Start waits for the first authenticated connection, then returns while the
+// client dispatches callbacks and reconnects in the background. The context
+// controls the entire lifetime. [WithStartupTimeout] limits only the first
+// authentication, including retries.
 //
-// A callback can run before Start returns. To request shutdown from a
-// callback, cancel ctx or call [Run.Stop] once the handle is available.
-// Outside a callback, [Run.Close] also waits for cleanup. A [CodeAuthFailed]
-// rejection also stops it. On startup failure Start waits for cleanup and
-// returns a nil handle. Each client can start only once, even after failure.
-func (c *Client) Start(ctx context.Context, h Handlers) (*Run, error) {
+// A callback can run before Start returns. To stop the client from a callback,
+// cancel ctx. A [CodeAuthFailed] rejection also stops it. If startup fails,
+// Start returns the error after cleanup. Each client can start only once,
+// even after failure.
+func (c *Client) Start(ctx context.Context) error {
 	c.mu.Lock()
 	if c.started {
 		c.mu.Unlock()
-		return nil, ErrAlreadyStarted
+		return ErrAlreadyStarted
 	}
-	c.started = true
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	c.started, c.cancel, c.done = true, cancel, done
 	c.mu.Unlock()
 
-	ctx, cancel := context.WithCancel(ctx)
-	run := &Run{cancel: cancel, done: make(chan struct{})}
 	// A successful first authentication sends one value. Closing the channel
 	// without a value reports startup failure only after shutdown is complete.
 	ready := make(chan struct{}, 1)
 	go func() {
 		c.log = startLogging(ctx, c.cfg.logger)
-		d := newDispatcher(ctx, c.cfg.maxConcurrency, c.cfg.queueSize, c.log)
-		run.err = c.loop(ctx, h, d, ready)
-		c.stop(run.err)
+		d := newDispatcher(ctx, c.cfg.maxConcurrency, c.cfg.queueSize, c.alert)
+		c.stop(c.loop(ctx, d, ready))
 		cancel()
 		d.wait()
 		c.log = nil
 		c.http.CloseIdleConnections()
-		close(run.done)
+		close(done)
 		close(ready)
 	}()
 	if _, ok := <-ready; !ok {
-		return nil, run.err
+		return c.Wait()
 	}
-	return run, nil
+	return nil
+}
+
+// Wait blocks until the client has stopped, including active callbacks, and
+// returns the reason. That is [context.Canceled] after [Client.Close] or
+// cancellation of the context passed to [Client.Start]. Before startup it returns
+// [ErrNotStarted]. Do not call it from a callback, which would wait for itself.
+func (c *Client) Wait() error {
+	c.mu.Lock()
+	done := c.done
+	c.mu.Unlock()
+	if done == nil {
+		return ErrNotStarted
+	}
+	<-done
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exitErr
+}
+
+// Close stops the client and waits for cleanup, including active callbacks.
+// It returns nil after a requested stop, or the error that had already stopped
+// the client. It does nothing before startup. Repeated calls are safe. Do not
+// call it from a callback, which would wait for itself. Cancel the context
+// passed to [Client.Start] there.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	cancel := c.cancel
+	c.mu.Unlock()
+	if cancel == nil {
+		return nil
+	}
+	cancel()
+	if err := c.Wait(); !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
 }
 
 // Publish the exit error before waiting for callbacks. A handler may itself
@@ -98,7 +103,7 @@ func (c *Client) stop(err error) {
 	c.notifyLocked()
 }
 
-func (c *Client) loop(ctx context.Context, h Handlers, d *dispatcher, ready chan<- struct{}) (runErr error) {
+func (c *Client) loop(ctx context.Context, d *dispatcher, ready chan<- struct{}) (runErr error) {
 	connectCtx := ctx
 	var stopTimeout context.CancelFunc
 	if c.cfg.startupTimeout > 0 {
@@ -115,8 +120,9 @@ func (c *Client) loop(ctx context.Context, h Handlers, d *dispatcher, ready chan
 	}()
 
 	var session identity
+	var warned bool
 	for attempt := 0; ; {
-		cn, early, err := c.connect(connectCtx, session, h)
+		cn, early, err := c.connect(connectCtx, session)
 		if connectCtx.Err() != nil {
 			if cn != nil {
 				_ = cn.ws.CloseNow()
@@ -137,8 +143,12 @@ func (c *Client) loop(ctx context.Context, h Handlers, d *dispatcher, ready chan
 				ready = nil
 			}
 			c.log.write(slog.LevelInfo, "youdubot: authenticated", "bot_gid", cn.gid)
+			if cn.gid == "" && c.handlers.message != nil && !warned {
+				warned = true
+				c.alert(slog.LevelWarn, "youdubot: server supplied no bot user ID, so group mentions go to OnAmbient instead of OnMessage")
+			}
 			connectedAt := time.Now()
-			err = c.serve(cn, early, d, h)
+			err = c.serve(cn, early, d)
 			if time.Since(connectedAt) >= stableSession {
 				attempt = 0
 			}

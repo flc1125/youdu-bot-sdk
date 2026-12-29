@@ -9,7 +9,7 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
-// DeliveryOutcome classifies a single request independently of connection errors.
+// DeliveryOutcome classifies a failed send or reply.
 type DeliveryOutcome uint8
 
 const (
@@ -18,10 +18,8 @@ const (
 	// Unknown means a write was attempted without a conclusive ACK.
 	// The message may have been delivered.
 	Unknown
-	// Rejected means the server explicitly rejected this request.
+	// Rejected means the server explicitly rejected the message.
 	Rejected
-	// Accepted means the server accepted this request, regardless of read status.
-	Accepted
 )
 
 // String returns a stable label for logging a delivery outcome.
@@ -33,85 +31,197 @@ func (o DeliveryOutcome) String() string {
 		return "unknown"
 	case Rejected:
 		return "rejected"
-	case Accepted:
-		return "accepted"
 	default:
 		return fmt.Sprintf("DeliveryOutcome(%d)", o)
 	}
 }
 
-// DeliveryResult describes one send or reply attempt. The zero value means
-// no write was attempted. A successful ACK confirms server acceptance only.
-type DeliveryResult struct {
-	// Command is send_msg or respond_msg.
-	Command string
-	// RequestID correlates the ACK. Replies reuse the callback request ID,
-	// so this value is unsuitable as a global idempotency key.
+// DeliveryError is returned by every failed [Client.Send] and [Incoming.Reply].
+// Check Outcome before retrying: resending an [Unknown] message can duplicate it.
+type DeliveryError struct {
+	// Outcome tells whether the message could have been delivered.
+	Outcome DeliveryOutcome
+	// RequestID identifies the failed write, or is empty if there was none.
+	// Replies reuse the callback's request ID, so it is not an idempotency key.
 	RequestID string
-	// AckCode is nil without an ACK, zero on success and nonzero on rejection.
-	AckCode *int
-	// MessageID and MessageUID are set only when the server supplies them
-	// in a successful ACK. Either can be empty.
+	// Part is the one-based part that failed when using [WithSplit]. Earlier
+	// parts were delivered and later ones were not sent. It is 1 without splitting.
+	Part int
+	// Err is the cause. If a [WithFallback] send also failed, it wraps that
+	// error first and then the original rejection.
+	Err error
+}
+
+// Error returns the cause, and the part number after the first part.
+func (e *DeliveryError) Error() string {
+	if e.Part > 1 {
+		return fmt.Sprintf("youdubot: part %d: %v", e.Part, e.Err)
+	}
+	return e.Err.Error()
+}
+
+// Unwrap returns the cause.
+func (e *DeliveryError) Unwrap() error { return e.Err }
+
+func notAttempted(err error) *DeliveryError { return &DeliveryError{Part: 1, Err: err} }
+
+// Receipt identifies one message accepted by the server. Acceptance does not
+// mean that the message was read.
+type Receipt struct {
+	// RequestID identifies the accepted write.
+	RequestID string
+	// MessageID and MessageUID are empty if the server does not supply them.
 	MessageID, MessageUID string
-	// FallbackAttempted reports whether [Incoming.Reply] attempted a direct
-	// send after a rejection. It remains true even if that send failed.
-	FallbackAttempted bool
 }
 
-// Outcome reports the result of this request's last write attempt. Use it
-// before inspecting the error chain, which may also describe a session failure.
-func (r DeliveryResult) Outcome() DeliveryOutcome {
-	switch {
-	case r.AckCode != nil && *r.AckCode == 0:
-		return Accepted
-	case r.AckCode != nil:
-		return Rejected
-	case r.RequestID != "":
-		return Unknown
-	default:
-		return NotAttempted
-	}
+// ReplyOption configures one [Incoming.Reply].
+type ReplyOption interface {
+	applyDelivery(*deliveryOptions)
 }
 
-func (r DeliveryResult) acknowledged(f wire.Frame) (DeliveryResult, error) {
-	r.AckCode = f.Code
-	if err := ackError(r.Command, f); err != nil {
-		return r, err
-	}
-	// Only expose known message identifiers. Never retain raw headers or body.
-	var body wire.Delivery
-	if len(f.Body) > 0 && json.Unmarshal(f.Body, &body) == nil {
-		r.MessageID, r.MessageUID = string(body.MsgID), string(body.MsgUID)
-	}
-	return r, nil
+// SendOption configures one [Client.Send] or [Incoming.Reply].
+type SendOption interface {
+	ReplyOption
+	sendOption()
 }
 
-// Send sends one message to a chat and returns its request and acknowledgment
-// details. It never splits or retries the message automatically.
+type deliveryOptions struct {
+	fallback    bool
+	split       bool
+	limit       int
+	keep        bool
+	receiptsDst *[]Receipt
+}
+
+type replyOption func(*deliveryOptions)
+
+func (f replyOption) applyDelivery(o *deliveryOptions) { f(o) }
+
+type sendOption struct{ replyOption }
+
+func (sendOption) sendOption() {}
+
+var errNilDeliveryOption = errors.New("youdubot: delivery option is nil")
+
+// WithFallback lets a reply make one direct send to the chat after an explicit
+// [CodeContextMissing] rejection. The server must have identified the group, or
+// the direct chat and its sender. Timeouts, disconnects and other rejections
+// never trigger a direct send.
+func WithFallback() ReplyOption {
+	return replyOption(func(o *deliveryOptions) { o.fallback = true })
+}
+
+// WithSplit sends long [Text] as several messages, using [SplitText]. Zero
+// selects [DefaultTextLimit]. Each part waits for the previous one to be accepted.
+// A reply uses the callback for the first part and direct sends for the rest,
+// so a reply that needs several parts requires the same explicit chat as
+// [WithFallback]. It has no effect on [Media].
+func WithSplit(limit int) SendOption {
+	return sendOption{func(o *deliveryOptions) { o.split, o.limit = true, limit }}
+}
+
+// WithReceipts appends a [Receipt] to dst for each accepted message, including
+// the parts accepted before an error. The caller must not access dst concurrently.
+func WithReceipts(dst *[]Receipt) SendOption {
+	return sendOption{func(o *deliveryOptions) { o.keep, o.receiptsDst = true, dst }}
+}
+
+// Send sends content to a chat. It returns nil once the server accepts it and
+// a [*DeliveryError] otherwise. It never retries, and splits only with [WithSplit].
 //
-// Send returns [ErrNotStarted] before startup. Once started, it waits for
-// authentication until ctx is done or the client stops.
-// If Send returns [ErrDeliveryUnknown], the message may
-// have been delivered. The result retains the request ID in that case.
-func (c *Client) Send(ctx context.Context, to Chat, content Content) (DeliveryResult, error) {
+// Before startup the error wraps [ErrNotStarted]. Once started, Send waits for
+// authentication until ctx is done or the client stops. If the error wraps
+// [ErrDeliveryUnknown], the message may have been delivered.
+func (c *Client) Send(ctx context.Context, to Chat, content Content, opts ...SendOption) error {
+	var options deliveryOptions
+	for _, opt := range opts {
+		if nilArgument(opt) {
+			return notAttempted(errNilDeliveryOption)
+		}
+		opt.applyDelivery(&options)
+	}
 	if err := to.validate(); err != nil {
-		return DeliveryResult{}, err
+		return notAttempted(err)
 	}
-	body, err := outbound(content)
-	if err != nil {
-		return DeliveryResult{}, err
-	}
-	return c.send(ctx, to, body)
+	return c.deliver(ctx, nil, to, content, options)
 }
 
-func (c *Client) send(ctx context.Context, to Chat, body wire.Outbound) (DeliveryResult, error) {
+// deliver sends the first part as a reply if in is non-nil, and the rest to
+// the chat. It returns the error interface so that success is an untyped nil.
+func (c *Client) deliver(ctx context.Context, in *Incoming, to Chat, content Content, opts deliveryOptions) error {
+	bodies, err := opts.bodies(content)
+	if err != nil {
+		return notAttempted(err)
+	}
+	if in != nil {
+		if len(bodies) > 1 && to.validate() != nil {
+			return notAttempted(errors.New("youdubot: a reply in several parts requires the original chat ID and type"))
+		}
+		if err := in.lockReply(ctx); err != nil {
+			return notAttempted(err)
+		}
+		defer in.unlockReply()
+	}
+	for i, body := range bodies {
+		var receipt Receipt
+		var failure *DeliveryError
+		if in != nil && i == 0 {
+			receipt, failure = in.respond(ctx, body, opts.fallback)
+		} else {
+			receipt, failure = c.send(ctx, to, body)
+		}
+		if failure != nil {
+			failure.Part = i + 1
+			return failure
+		}
+		if opts.keep {
+			*opts.receiptsDst = append(*opts.receiptsDst, receipt)
+		}
+	}
+	return nil
+}
+
+func (o deliveryOptions) bodies(content Content) ([]wire.Outbound, error) {
+	if o.keep && o.receiptsDst == nil {
+		return nil, errors.New("youdubot: receipts destination is nil")
+	}
+	if nilArgument(content) {
+		return nil, errors.New("youdubot: content is nil")
+	}
+	// Validate the text as a whole. A single part can be only whitespace.
+	body, err := content.outbound()
+	if err != nil {
+		return nil, err
+	}
+	if !o.split || body.Text == nil {
+		return []wire.Outbound{body}, nil
+	}
+	parts, err := splitValidText(body.Text.Content, o.limit)
+	if err != nil {
+		return nil, err
+	}
+	bodies := make([]wire.Outbound, len(parts))
+	for i, part := range parts {
+		bodies[i] = body
+		bodies[i].Text = &wire.Text{Content: part}
+	}
+	return bodies, nil
+}
+
+func (c *Client) send(ctx context.Context, to Chat, body wire.Outbound) (Receipt, *DeliveryError) {
 	body.ChatID, body.ChatType = to.ID, string(to.Type)
 	return c.request(ctx, wire.CmdSend, wire.NewRequestID(wire.CmdSend), body)
 }
 
-func outbound(content Content) (wire.Outbound, error) {
-	if nilArgument(content) {
-		return wire.Outbound{}, errors.New("youdubot: content is nil")
+func acknowledged(cmd, reqID string, f wire.Frame) (Receipt, *DeliveryError) {
+	if err := ackError(cmd, f); err != nil {
+		return Receipt{}, &DeliveryError{Outcome: Rejected, RequestID: reqID, Part: 1, Err: err}
 	}
-	return content.outbound()
+	receipt := Receipt{RequestID: reqID}
+	// Only expose known message identifiers. Never retain raw headers or body.
+	var body wire.Delivery
+	if len(f.Body) > 0 && json.Unmarshal(f.Body, &body) == nil {
+		receipt.MessageID, receipt.MessageUID = string(body.MsgID), string(body.MsgUID)
+	}
+	return receipt, nil
 }

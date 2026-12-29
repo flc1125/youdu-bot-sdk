@@ -1,7 +1,6 @@
 package youdubot
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -18,8 +17,8 @@ var (
 	// ErrClosed is wrapped by operations that require a connection after
 	// the client stops. The returned error also wraps the reason it stopped.
 	ErrClosed = errors.New("youdubot: client closed")
-	// ErrNotReplyable means the callback is unbound, its message was
-	// replaced, or the server supplied no request ID.
+	// ErrNotReplyable means the value did not come from a callback or the
+	// server supplied no request ID.
 	ErrNotReplyable = errors.New("youdubot: message has no reply context")
 	// ErrDeliveryUnknown means the client did not receive an acknowledgment
 	// after attempting a send or reply. The message may have been delivered.
@@ -29,7 +28,7 @@ var (
 // Error codes returned by the Youdu server.
 const (
 	// CodeAuthFailed means Youdu rejected the credentials. [Client.Run],
-	// [Client.Start] or [Run.Wait] returns a [*ProtocolError] with this code.
+	// [Client.Start] or [Client.Wait] returns a [*ProtocolError] with this code.
 	CodeAuthFailed = wire.CodeAuthFailed
 	// CodeTokenInvalid means Youdu rejected the session token. The client
 	// automatically re-authenticates.
@@ -37,23 +36,6 @@ const (
 	// CodeContextMissing means the callback's reply context is unavailable.
 	CodeContextMissing = wire.CodeContextMissing
 )
-
-// FallbackError reports both failures from [Incoming.Reply] with [WithFallback].
-// Unwrapping it exposes the final send error, including [ErrDeliveryUnknown].
-type FallbackError struct {
-	// Reply is the original rejection with [CodeContextMissing].
-	Reply *ProtocolError
-	// Send is the error from sending directly to the original chat.
-	Send error
-}
-
-// Error describes both attempts.
-func (e *FallbackError) Error() string {
-	return fmt.Sprintf("%v, fallback failed: %v", e.Reply, e.Send)
-}
-
-// Unwrap returns the final send error.
-func (e *FallbackError) Unwrap() error { return e.Send }
 
 // ProtocolError reports a request rejected by the Youdu server.
 type ProtocolError struct {
@@ -70,26 +52,6 @@ type ProtocolError struct {
 func (e *ProtocolError) Error() string {
 	return fmt.Sprintf("youdubot: %s rejected (%d)", e.Command, e.Code)
 }
-
-// HTTP transport errors may contain private media or document URLs.
-// Keep the cause for errors.Is and errors.As without logging the URL.
-type requestError struct {
-	operation string
-	cause     error
-}
-
-func (e *requestError) Error() string {
-	reason := "request failed"
-	switch {
-	case errors.Is(e.cause, context.Canceled):
-		reason = context.Canceled.Error()
-	case errors.Is(e.cause, context.DeadlineExceeded):
-		reason = context.DeadlineExceeded.Error()
-	}
-	return "youdubot: " + e.operation + ": " + reason
-}
-
-func (e *requestError) Unwrap() error { return e.cause }
 
 // MediaHTTPError reports a non-200 upload or download response.
 // It retains neither the response body nor the server's status text.

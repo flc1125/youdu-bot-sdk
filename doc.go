@@ -55,11 +55,14 @@
 //
 // [Client.ListSessions] and [Client.ListMessages] read V5 data visible to the
 // bot. Check the requester's access before sharing it. [Client.SessionPages]
-// and [Client.MessagePages] follow the server's pagination tokens.
+// and [Client.MessagePages] follow the server's pagination tokens across
+// empty pages. A null record stops iteration with [ErrInvalidQueryResponse].
 //
 // [Incoming.KnowledgeBase] binds document and revision reads to the original
 // callback sender. Its example reads a document in response to a direct
-// message. Keep the reader within that sender's request. Queries use separate
+// message. Keep the reader within that sender's request. Use
+// [KnowledgeBase.DocumentPages] to stop a search early, or
+// [KnowledgeBase.ListDocuments] for a complete listing. Queries use separate
 // V5 authentication and never require the Youdu CLI at runtime. When using
 // [KnowledgeBase.ReadDocuments], check both the batch error and each item's
 // error. A failed token refresh stops the batch and preserves completed items.

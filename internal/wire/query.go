@@ -1,8 +1,11 @@
 package wire
 
-// Sessions is one V5 session list response.
+import "encoding/json"
+
+// Sessions is one V5 session list response. Pointers distinguish null
+// elements from records whose fields all have zero values.
 type Sessions struct {
-	Sessions []struct {
+	Sessions []*struct {
 		ID             ID     `json:"sessionId"`
 		Type           string `json:"type"`
 		Title          string `json:"title"`
@@ -15,9 +18,9 @@ type Sessions struct {
 	NextCursor string `json:"nextCursor"`
 }
 
-// Messages is one V5 history response.
+// Messages is one V5 history response. A nil entry is an invalid record.
 type Messages struct {
-	Messages []struct {
+	Messages []*struct {
 		SyncID  int64  `json:"syncId"`
 		UID     ID     `json:"msgUid"`
 		Sender  ID     `json:"sender"`
@@ -27,6 +30,12 @@ type Messages struct {
 	} `json:"messages"`
 	HasMore    *bool `json:"hasMore"`
 	NextBefore int64 `json:"nextBefore"`
+}
+
+// KBPage is a V5 knowledge base page. An empty cursor ends a listing.
+type KBPage struct {
+	Records    []json.RawMessage `json:"records"`
+	NextCursor *string           `json:"nextCursor"`
 }
 
 // KBRecord carries the identifiers and labels shared by V5 listing responses.

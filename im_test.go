@@ -14,6 +14,94 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/im"
 )
 
+func TestNullIMRecords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, records string
+	}{
+		{"first null", `[null]`},
+		{"middle null", `[{},null,{}]`},
+		{"null array", `null`},
+		{"missing array", ""},
+		{"empty array", `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newQueryClient(t, func(w http.ResponseWriter, r *http.Request) {
+				body := `{"hasMore":false}`
+				if tc.records != "" {
+					field := "sessions"
+					if r.URL.Path == "/cgi/v5/im/messages" {
+						field = "messages"
+					}
+					body = `{"hasMore":false,"` + field + `":` + tc.records + `}`
+				}
+				queryReply(t, w, 200, 0, body)
+			})
+			sessions, sessionErr := client.ListSessions(t.Context(), im.SessionQuery{})
+			messages, messageErr := client.ListMessages(t.Context(), im.MessageQuery{SessionID: "g"})
+			if tc.records == "[]" {
+				require.NoError(t, sessionErr)
+				require.NoError(t, messageErr)
+				assert.Equal(t, im.SessionPage{Sessions: []im.Session{}}, sessions)
+				assert.Equal(t, im.MessagePage{Messages: []im.Message{}}, messages)
+				return
+			}
+			assert.ErrorIs(t, sessionErr, youdubot.ErrInvalidQueryResponse)
+			assert.ErrorIs(t, messageErr, youdubot.ErrInvalidQueryResponse)
+			assert.Zero(t, sessions)
+			assert.Zero(t, messages)
+		})
+	}
+
+	t.Run("stop at invalid page", func(t *testing.T) {
+		replies := []string{
+			`{"sessions":[{},{"sessionId":9007199254740993}],"hasMore":true,"nextCursor":"a"}`,
+			`{"sessions":[{},null],"hasMore":true,"nextCursor":"b"}`,
+			`{"messages":[],"hasMore":true,"nextBefore":100}`,
+			`{"messages":[{"msgType":0,"content":""}],"hasMore":true,"nextBefore":50}`,
+			`{"messages":[null],"hasMore":true,"nextBefore":10}`,
+		}
+		var calls atomic.Int32
+		client := newQueryClient(t, func(w http.ResponseWriter, r *http.Request) {
+			i := int(calls.Add(1)) - 1
+			if i >= len(replies) {
+				t.Error("unexpected request after a bad page")
+				return
+			}
+			queryReply(t, w, 200, 0, replies[i])
+		})
+		var sessionPages, messagePages int
+		for page, err := range client.SessionPages(t.Context(), im.SessionQuery{}) {
+			sessionPages++
+			if sessionPages == 1 {
+				require.NoError(t, err)
+				assert.Equal(t, []im.Session{{}, {ID: "9007199254740993"}}, page.Sessions)
+				continue
+			}
+			require.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
+			assert.Zero(t, page)
+		}
+		assert.Equal(t, 2, sessionPages)
+		require.EqualValues(t, 2, calls.Load())
+		for page, err := range client.MessagePages(t.Context(), im.MessageQuery{SessionID: "g"}) {
+			messagePages++
+			switch messagePages {
+			case 1:
+				require.NoError(t, err)
+				assert.Empty(t, page.Messages)
+			case 2:
+				require.NoError(t, err)
+				assert.Equal(t, []im.Message{{}}, page.Messages)
+			default:
+				require.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
+				assert.Zero(t, page)
+			}
+		}
+		assert.Equal(t, 3, messagePages)
+		assert.EqualValues(t, 5, calls.Load())
+	})
+}
+
 func TestListSessions(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32

@@ -115,6 +115,44 @@ func TestExampleEventsOnly(t *testing.T) {
 	assert.NotContains(t, output.String(), "private")
 }
 
+func TestExampleDocumentPages(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	h, reader := startKB(t, func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1, 2:
+			assertRequest(t, r, `{"gids":[9007199254740993],"limit":500,"flat":true}`)
+			queryReply(t, w, 200, 0, `{"records":[{"docId":"guide","title":"Guide"}],"nextCursor":"more"}`)
+		case 3:
+			assertRequest(t, r, `{"gids":[9007199254740993],"limit":500,"flat":true,"cursor":"more"}`)
+			queryReply(t, w, 429, 70006, `{}`)
+		case 4:
+			queryReply(t, w, 200, 0, `{"records":[],"nextCursor":""}`)
+		default:
+			t.Error("unexpected document request")
+		}
+	})
+	title, found, err := findDocumentTitle(h.ctx, reader, "w", "guide")
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, "Guide", title)
+	require.EqualValues(t, 1, calls.Load())
+
+	title, found, err = findDocumentTitle(h.ctx, reader, "w", "other")
+	var failure *youdubot.QueryError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, 70006, failure.Code)
+	assert.False(t, found)
+	assert.Empty(t, title)
+	require.EqualValues(t, 3, calls.Load())
+
+	title, found, err = findDocumentTitle(h.ctx, reader, "w", "other")
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Empty(t, title)
+	assert.EqualValues(t, 4, calls.Load())
+}
+
 func TestExampleKnowledgeBaseEdited(t *testing.T) {
 	t.Parallel()
 	const direct = `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`

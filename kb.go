@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -49,19 +50,28 @@ func (k *KnowledgeBase) query(ctx context.Context, path string, args map[string]
 
 // ListWikis returns all accessible spaces, following the server's cursors.
 func (k *KnowledgeBase) ListWikis(ctx context.Context) ([]kb.Wiki, error) {
-	return kbList(ctx, k, "/wikis", false, func(r wire.KBRecord, raw json.RawMessage) kb.Wiki {
+	pages := kbPages(ctx, k, "/wikis", false, func(r wire.KBRecord, raw json.RawMessage) kb.Wiki {
 		return kb.Wiki{ID: string(cmp.Or(r.WikiID, r.ID)), Name: cmp.Or(r.Name, r.Title), Raw: raw}
 	})
+	return kbList(pages)
 }
 
-// ListDocuments returns a flat listing, using the paginated tree endpoint
-// directly so a truncated nested tree cannot discard documents.
+// ListDocuments returns the complete flat listing or nil on any error.
+// Use [KnowledgeBase.DocumentPages] to stop early or consume partial results.
 func (k *KnowledgeBase) ListDocuments(ctx context.Context, wikiID string) ([]kb.Document, error) {
+	return kbList(k.DocumentPages(ctx, wikiID))
+}
+
+// DocumentPages yields flat document pages in server order. Each traversal
+// starts at the first page and fetches the next only when iteration continues.
+// Pages can be empty. On failure it yields nil and the error once, then stops.
+// Pages already returned remain valid.
+func (k *KnowledgeBase) DocumentPages(ctx context.Context, wikiID string) iter.Seq2[[]kb.Document, error] {
 	id, err := pathID(wikiID)
 	if err != nil {
-		return nil, err
+		return func(yield func([]kb.Document, error) bool) { yield(nil, err) }
 	}
-	return kbList(ctx, k, "/wikis/"+id+"/docs/tree", true, func(r wire.KBRecord, raw json.RawMessage) kb.Document {
+	return kbPages(ctx, k, "/wikis/"+id+"/docs/tree", true, func(r wire.KBRecord, raw json.RawMessage) kb.Document {
 		return kb.Document{ID: string(cmp.Or(r.DocID, r.ID)), Title: r.Title, Path: r.Path, Raw: raw}
 	})
 }
@@ -72,9 +82,10 @@ func (k *KnowledgeBase) ListVersions(ctx context.Context, docID string) ([]kb.Ve
 	if err != nil {
 		return nil, err
 	}
-	return kbList(ctx, k, "/docs/"+id+"/versions", false, func(r wire.KBRecord, raw json.RawMessage) kb.Version {
+	pages := kbPages(ctx, k, "/docs/"+id+"/versions", false, func(r wire.KBRecord, raw json.RawMessage) kb.Version {
 		return kb.Version{ID: string(cmp.Or(r.VersionID, r.VID, r.ID)), Raw: raw}
 	})
+	return kbList(pages)
 }
 
 func pathID(id string) (string, error) {
@@ -85,46 +96,63 @@ func pathID(id string) (string, error) {
 	return url.PathEscape(id), nil
 }
 
-// Bound total retained data as well as the number of requests when a server
-// keeps issuing new cursors without making progress.
-func kbList[T any](ctx context.Context, k *KnowledgeBase, path string, flat bool, decode func(wire.KBRecord, json.RawMessage) T) ([]T, error) {
-	args := map[string]any{"limit": 500}
-	if flat {
-		args["flat"] = true
-	}
-	seen := make(map[string]bool)
+func kbList[T any](pages iter.Seq2[[]T, error]) ([]T, error) {
 	var records []T
-	remaining := maxQueryBytes
-	for range 100 {
-		var page struct {
-			Records []json.RawMessage `json:"records"`
-			Next    *string           `json:"nextCursor"`
-		}
-		if err := k.query(ctx, path, args, &page); err != nil {
+	for page, err := range pages {
+		if err != nil {
 			return nil, err
 		}
-		if page.Records == nil || page.Next == nil {
-			return nil, ErrInvalidQueryResponse
-		}
-		for _, raw := range page.Records {
-			var r wire.KBRecord
-			remaining -= len(raw)
-			if remaining < 0 || raw[0] != '{' || json.Unmarshal(raw, &r) != nil {
-				return nil, ErrInvalidQueryResponse
-			}
-			records = append(records, decode(r, raw))
-		}
-		cursor := *page.Next
-		if cursor == "" {
-			return records, nil
-		}
-		if seen[cursor] {
-			return nil, ErrInvalidCursor
-		}
-		seen[cursor] = true
-		args["cursor"] = cursor
+		records = append(records, page...)
 	}
-	return nil, errors.New("youdubot: knowledge base listing exceeded 100 pages")
+	return records, nil
+}
+
+func kbPages[T any](ctx context.Context, k *KnowledgeBase, path string, flat bool, decode func(wire.KBRecord, json.RawMessage) T) iter.Seq2[[]T, error] {
+	return func(yield func([]T, error) bool) {
+		args := map[string]any{"limit": 500}
+		if flat {
+			args["flat"] = true
+		}
+		seen := make(map[string]bool)
+		remaining := maxQueryBytes
+		for range 100 {
+			if err := ctx.Err(); err != nil {
+				yield(nil, err)
+				return
+			}
+			var page wire.KBPage
+			if err := k.query(ctx, path, args, &page); err != nil {
+				yield(nil, err)
+				return
+			}
+			if page.Records == nil || page.NextCursor == nil {
+				yield(nil, ErrInvalidQueryResponse)
+				return
+			}
+			records := make([]T, len(page.Records))
+			for i, raw := range page.Records {
+				var r wire.KBRecord
+				remaining -= len(raw)
+				if remaining < 0 || raw[0] != '{' || json.Unmarshal(raw, &r) != nil {
+					yield(nil, ErrInvalidQueryResponse)
+					return
+				}
+				records[i] = decode(r, raw)
+			}
+			// Record errors take precedence over cursor errors in the list APIs.
+			cursor := *page.NextCursor
+			if seen[cursor] {
+				yield(nil, ErrInvalidCursor)
+				return
+			}
+			if !yield(records, nil) || cursor == "" {
+				return
+			}
+			seen[cursor] = true
+			args["cursor"] = cursor
+		}
+		yield(nil, errors.New("youdubot: knowledge base listing exceeded 100 pages"))
+	}
 }
 
 // ReadDocument reads the current Markdown for one document.

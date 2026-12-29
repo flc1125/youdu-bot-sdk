@@ -109,7 +109,13 @@ Message callbacks no longer infer a single chat from a missing `chatType` or fil
 
 For direct-only commands, replace `m.Chat.Type == youdubot.ChatSingle` with `peer, ok := in.DirectPeer()` and proceed only when `ok` is true. Use `m.Sender` for display. Stored messages cannot establish the original callback identity. A callback with a request ID can still use `in.Reply` even if the route is incomplete. A direct send requires a valid destination.
 
+### Handle invalid history pages
+
+`ListSessions` and `ListMessages` previously decoded a `null` array element into a zero-value record. They now return `ErrInvalidQueryResponse` and a zero page. Check the error before using the page. `SessionPages` and `MessagePages` stop on that error. Empty arrays, message type zero and empty content remain valid.
+
 ### Check batch and document errors
+
+`ListDocuments` still returns the complete flat listing or `nil` and an error. For early exit, switch to `for page, err := range reader.DocumentPages(ctx, wikiID)`. Handle `err` on every iteration, even after receiving valid pages. An empty page can have a successor. See the [document lookup example](README.md#knowledge-base).
 
 `ReadDocuments` now stops the batch when token acquisition or refresh fails. Check the returned error even when the result slice is nonempty. If refresh fails on the second document, only the first result is returned. Inspect each completed item's `Err` for a missing or denied document. Use `errors.AsType[*youdubot.QueryError](err)` to read a wrapped V5 status and code.
 

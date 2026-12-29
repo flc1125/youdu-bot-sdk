@@ -1,6 +1,10 @@
 package youdubot_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -9,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	youdubot "github.com/flc1125/youdu-bot-sdk"
+	"github.com/flc1125/youdu-bot-sdk/kb"
 )
 
 func startKB(t *testing.T, next http.HandlerFunc) (harness, *youdubot.KnowledgeBase) {
@@ -99,6 +104,265 @@ func TestKnowledgeBaseLists(t *testing.T) {
 	empty, err := reader.ListWikis(h.ctx)
 	require.NoError(t, err)
 	assert.Empty(t, empty)
+}
+
+func TestDocumentPages(t *testing.T) {
+	t.Parallel()
+	t.Run("lazy and repeatable", testDocumentTraversal)
+	t.Run("cancellation", testDocumentCancellation)
+	t.Run("invalid inputs", func(t *testing.T) {
+		h, reader := startKBWithHTTP(t, func(http.ResponseWriter, *http.Request) {
+			t.Error("invalid input triggered an HTTP request")
+		})
+		for _, tc := range []struct {
+			reader *youdubot.KnowledgeBase
+			id     string
+		}{{reader, "../bad"}, {nil, "w"}, {new(youdubot.KnowledgeBase), "w"}} {
+			var calls int
+			for page, err := range tc.reader.DocumentPages(h.ctx, tc.id) {
+				calls++
+				assert.Nil(t, page)
+				if tc.id == "w" {
+					assert.ErrorIs(t, err, youdubot.ErrUntrustedSender)
+				} else {
+					assert.ErrorContains(t, err, "invalid knowledge base ID")
+				}
+			}
+			assert.Equal(t, 1, calls)
+		}
+	})
+	for _, tc := range []struct {
+		name         string
+		status, code int
+		body         string
+		want         error
+	}{
+		{"denied", 401, 70004, `{"records":[],"nextCursor":""}`, &youdubot.QueryError{HTTPStatus: 401, Code: 70004}},
+		{"bad record", 200, 0, `{"records":[{"id":"valid"},null],"nextCursor":"more"}`, youdubot.ErrInvalidQueryResponse},
+		{"bad record and repeated cursor", 200, 0, `{"records":[null],"nextCursor":"a"}`, youdubot.ErrInvalidQueryResponse},
+		{"missing cursor", 200, 0, `{"records":[]}`, youdubot.ErrInvalidQueryResponse},
+		{"broken JSON", 200, 0, `{"records":`, youdubot.ErrInvalidQueryResponse},
+		{"repeated cursor", 200, 0, `{"records":[{"id":"again"}],"nextCursor":"a"}`, youdubot.ErrInvalidCursor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			h, reader := startKB(t, func(w http.ResponseWriter, r *http.Request) {
+				switch calls.Add(1) {
+				case 1, 3:
+					assertRequest(t, r, `{"gids":[9007199254740993],"limit":500,"flat":true}`)
+					queryReply(t, w, 200, 0, `{"records":[{"id":"first"}],"nextCursor":"a"}`)
+				case 2, 4:
+					assertRequest(t, r, `{"gids":[9007199254740993],"limit":500,"flat":true,"cursor":"a"}`)
+					queryReply(t, w, tc.status, tc.code, tc.body)
+				default:
+					t.Error("unexpected request after a failed page")
+				}
+			})
+			var yields int
+			for page, err := range reader.DocumentPages(h.ctx, "w") {
+				yields++
+				if yields == 1 {
+					require.NoError(t, err)
+					require.Len(t, page, 1)
+					assert.Equal(t, "first", page[0].ID)
+				} else {
+					assert.Nil(t, page)
+					assert.Equal(t, tc.want, err)
+				}
+			}
+			assert.Equal(t, 2, yields)
+			require.EqualValues(t, 2, calls.Load())
+			docs, err := reader.ListDocuments(h.ctx, "w")
+			assert.Nil(t, docs)
+			assert.Equal(t, tc.want, err)
+			assert.EqualValues(t, 4, calls.Load())
+		})
+	}
+}
+
+func testDocumentTraversal(t *testing.T) {
+	var tokens, reads atomic.Int32
+	handler := queryHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/cgi/v5/kb/wikis/w/docs/tree", r.URL.Path)
+		switch reads.Add(1) {
+		case 1, 2, 5:
+			assertRequest(t, r, `{"gids":[9007199254740993],"limit":500,"flat":true}`)
+			queryReply(t, w, 200, 0, `{"records":[{"docId":9007199254740993,"title":"First","path":"A","extra":true},{"id":"d2"}],"nextCursor":"a+/=="}`)
+		case 3, 6:
+			assertRequest(t, r, `{"gids":[9007199254740993],"limit":500,"flat":true,"cursor":"a+/=="}`)
+			queryReply(t, w, 200, 0, `{"records":[],"nextCursor":"b"}`)
+		case 4, 7:
+			assertRequest(t, r, `{"gids":[9007199254740993],"limit":500,"flat":true,"cursor":"b"}`)
+			queryReply(t, w, 200, 0, `{"records":[{"docId":"d3"}],"nextCursor":""}`)
+		default:
+			t.Error("extra document request")
+		}
+	})
+	h, reader := startKBWithHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cgi/v5/token" {
+			tokens.Add(1)
+		}
+		handler(w, r)
+	})
+	pages := reader.DocumentPages(h.ctx, "w")
+	assert.Zero(t, tokens.Load())
+	assert.Zero(t, reads.Load())
+	for page, err := range pages {
+		require.NoError(t, err)
+		require.Len(t, page, 2)
+		assert.Contains(t, string(page[0].Raw), "extra")
+		page[0].Title = "edited"
+		break
+	}
+	require.EqualValues(t, 1, tokens.Load())
+	require.EqualValues(t, 1, reads.Load())
+	var docs []kb.Document
+	var sizes []int
+	for page, err := range pages {
+		require.NoError(t, err)
+		sizes = append(sizes, len(page))
+		docs = append(docs, page...)
+	}
+	require.Equal(t, []int{2, 0, 1}, sizes)
+	assert.Equal(t, "9007199254740993", docs[0].ID)
+	assert.Equal(t, "First", docs[0].Title)
+	assert.Equal(t, "A", docs[0].Path)
+	assert.Equal(t, "d2", docs[1].ID)
+	assert.Equal(t, "d3", docs[2].ID)
+	require.EqualValues(t, 4, reads.Load())
+	all, err := reader.ListDocuments(h.ctx, "w")
+	require.NoError(t, err)
+	assert.Equal(t, docs, all)
+	assert.EqualValues(t, 7, reads.Load())
+	assert.EqualValues(t, 1, tokens.Load())
+}
+
+func testDocumentCancellation(t *testing.T) {
+	var calls atomic.Int32
+	h, reader := startKB(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		queryReply(t, w, 200, 0, `{"records":[],"nextCursor":"a"}`)
+	})
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	var yields int
+	for page, err := range reader.DocumentPages(ctx, "w") {
+		yields++
+		if yields == 1 {
+			require.NoError(t, err)
+			cancel()
+		} else {
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.Nil(t, page)
+		}
+	}
+	assert.Equal(t, 2, yields)
+	assert.EqualValues(t, 1, calls.Load())
+}
+
+func TestDocumentPageLimits(t *testing.T) {
+	for _, more := range []bool{false, true} {
+		t.Run(fmt.Sprintf("page 100 has next=%t", more), func(t *testing.T) {
+			var calls atomic.Int32
+			h, reader := startKB(t, func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				if n > 100 {
+					t.Error("requested page 101")
+					return
+				}
+				var args struct{ Cursor string }
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&args))
+				if n > 1 {
+					assert.Equal(t, fmt.Sprint(n-1), args.Cursor)
+				}
+				next := fmt.Sprint(n)
+				if n == 100 && !more {
+					next = ""
+				}
+				queryReply(t, w, 200, 0, `{"records":[],"nextCursor":"`+next+`"}`)
+			})
+			var pages, failures int
+			for page, err := range reader.DocumentPages(h.ctx, "w") {
+				if err != nil {
+					assert.ErrorContains(t, err, "100 pages")
+					assert.Nil(t, page)
+					failures++
+					continue
+				}
+				assert.Empty(t, page)
+				pages++
+			}
+			assert.Equal(t, 100, pages)
+			assert.EqualValues(t, 100, calls.Load())
+			if more {
+				assert.Equal(t, 1, failures)
+			} else {
+				assert.Zero(t, failures)
+			}
+		})
+	}
+
+	// Padding inside the object counts toward both limits. Trailing
+	// whitespace outside the JSON counts only toward the response limit.
+	const (
+		limit  = 32 << 20
+		prefix = `{"records":[`
+		suffix = `],"nextCursor":"next"}`
+		spare  = len(prefix) + len(suffix)
+	)
+	payload := bytes.Repeat([]byte(" "), limit+1)
+	copy(payload, prefix+"{")
+	copy(payload[limit-len(suffix)-1:], "}"+suffix)
+	for _, tc := range []struct {
+		name          string
+		first, second int
+		wantPages     int
+	}{
+		{"exact response and total", limit, spare, 2},
+		{"response over by one", limit + 1, 0, 0},
+		{"total over by one", limit, spare + 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			h, reader := startKB(t, func(w http.ResponseWriter, _ *http.Request) {
+				switch calls.Add(1) {
+				case 1:
+					w.Header().Set("xy-status-code", "0")
+					_, err := w.Write(payload[:tc.first])
+					assert.NoError(t, err)
+				case 2:
+					if tc.second < 2 {
+						t.Error("unexpected second page")
+						return
+					}
+					record := "{" + string(bytes.Repeat([]byte(" "), tc.second-2)) + "}"
+					queryReply(t, w, 200, 0, prefix+record+`],"nextCursor":""}`)
+				default:
+					t.Error("unexpected page")
+				}
+			})
+			var sizes []int
+			var failures int
+			for page, err := range reader.DocumentPages(h.ctx, "w") {
+				if err != nil {
+					assert.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
+					assert.Nil(t, page)
+					failures++
+					continue
+				}
+				require.Len(t, page, 1)
+				sizes = append(sizes, len(page[0].Raw))
+			}
+			require.Len(t, sizes, tc.wantPages)
+			if tc.wantPages == 2 {
+				assert.Equal(t, limit, sizes[0]+sizes[1])
+				assert.Zero(t, failures)
+			} else {
+				assert.Equal(t, 1, failures)
+			}
+			assert.EqualValues(t, len(sizes)+failures, calls.Load())
+		})
+	}
 }
 
 func TestReadDocumentVersions(t *testing.T) {

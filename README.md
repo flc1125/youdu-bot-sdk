@@ -159,7 +159,7 @@ if record := in.Merged; record != nil {
 }
 ```
 
-Forwarded entries are decoded as UTF-8 or GB18030 JSON. An entry that cannot be decoded keeps its position with `Invalid` set. A record is limited to 100 entries, 256 KiB of decoded content and three levels. `Truncated` reports that something was omitted. An attachment listed in a forwarded entry may not be downloadable.
+Forwarded entries are decoded as UTF-8 or GB18030 JSON. An entry that cannot be decoded keeps its position with `Invalid` set. A record is limited to 10,000 entries and three levels. `Truncated` reports that something was omitted. An attachment listed in a forwarded entry may not be downloadable.
 
 ### Sending and replying
 
@@ -319,7 +319,7 @@ The V5 requests follow [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 202
 
 The server can deliver a callback more than once, and the SDK passes each one on. Deduplicate by `Message.UID`, or `Message.ID` if that is empty. Skip empty and `"0"` keys, and scope them to the bot and chat. See the [batch example](metadata_test.go).
 
-Replies to one callback share a request ID, so they are sent one at a time. If a reply times out with its ACK still pending, the client reconnects before reusing the ID. It also reconnects when more than 1,024 replies on one connection await late ACKs. Other messages in flight then fail with `OutcomeUnknown`.
+Replies to one callback share a request ID, so they are sent one at a time. If a reply times out with its ACK still pending, the client reconnects before reusing the ID. Other messages in flight then fail with `OutcomeUnknown`.
 
 Error strings omit the server's own diagnostics, which may contain private data. They remain available in `ProtocolError.Message`.
 

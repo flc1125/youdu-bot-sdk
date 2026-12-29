@@ -6,17 +6,11 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
-// Bound only abandoned replies. Live requests can still receive their ACKs
-// when the last available slot is occupied.
-const maxLateReplyACKs = 1024
-
 // ackRouter permits one outstanding write per request ID on this socket.
 // A nil entry absorbs a late ACK and prevents reuse until then.
 type ackRouter struct {
 	mu      sync.Mutex
 	waiting map[string]*ackWaiter
-	late    int
-	retired bool
 }
 
 type ackWaiter struct {
@@ -26,16 +20,12 @@ type ackWaiter struct {
 }
 
 // register returns a new waiter, a signal to retry, or two nils if the
-// connection must be replaced before writing.
+// connection must be replaced because a late ACK could match the new write.
 func (r *ackRouter) register(reqID string) (*ackWaiter, <-chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.retired {
-		return nil, nil
-	}
 	if w, ok := r.waiting[reqID]; ok {
 		if w == nil {
-			r.retireLocked()
 			return nil, nil
 		}
 		if w.released == nil {
@@ -55,17 +45,12 @@ func (r *ackRouter) deliver(f wire.Frame) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := f.Headers.ReqID
-	w, ok := r.waiting[id]
-	if !ok {
-		return
-	}
+	w := r.waiting[id]
 	delete(r.waiting, id)
-	if w == nil {
-		r.late--
-		return
+	if w != nil {
+		w.ack <- f
+		w.release()
 	}
-	w.ack <- f
-	w.release()
 }
 
 func (w *ackWaiter) release() {
@@ -74,37 +59,21 @@ func (w *ackWaiter) release() {
 	}
 }
 
-// abandon returns an ACK that won the race with cancellation. On overflow
-// only the caller that retired the router must close the connection.
-func (r *ackRouter) abandon(w *ackWaiter, tombstone bool) (arrived *wire.Frame, overflow bool) {
+// abandon stops waiting and returns an ACK that won the race with
+// cancellation, if any. A tombstone keeps the ID reserved for a late ACK.
+func (r *ackRouter) abandon(w *ackWaiter, tombstone bool) *wire.Frame {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	select {
 	case f := <-w.ack:
-		return &f, false
+		return &f
 	default:
-	}
-	if r.waiting[w.reqID] != w {
-		return nil, false
 	}
 	w.release()
-	switch {
-	case !tombstone:
-		delete(r.waiting, w.reqID)
-	case r.late >= maxLateReplyACKs:
-		r.retireLocked()
-		return nil, true
-	default:
+	if tombstone {
 		r.waiting[w.reqID] = nil
-		r.late++
+	} else {
+		delete(r.waiting, w.reqID)
 	}
-	return nil, false
-}
-
-// All outstanding callers also wait on the socket context. The caller
-// closes the socket after releasing the router lock.
-func (r *ackRouter) retireLocked() {
-	r.retired = true
-	r.waiting = nil
-	r.late = 0
+	return nil
 }

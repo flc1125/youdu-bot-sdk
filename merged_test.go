@@ -2,6 +2,7 @@ package youdubot_test
 
 import (
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -119,24 +120,11 @@ func TestMergedEntryEncodings(t *testing.T) {
 func TestMergedLimits(t *testing.T) {
 	t.Parallel()
 	const leaf = `{"msgType":0,"text":[{"txt":"ok"}]}`
-	for _, n := range []int{100, 101} {
-		entries := make([]string, n)
-		for i := range entries {
-			entries[i] = encodedItem(leaf)
-		}
-		m := replayMessage(t, mergedBody(entries...))
+	for _, n := range []int{10_000, 10_001} {
+		m := replayMessage(t, mergedBody(slices.Repeat([]string{encodedItem(leaf)}, n)...))
 		require.NotNil(t, m.Merged)
-		assert.Len(t, m.Merged.Items, 100)
-		assert.Equal(t, n > 100, m.Merged.Truncated)
-	}
-	for _, n := range []int{256 << 10, 256<<10 + 1} {
-		m := replayMessage(t, mergedBody(encodedItem(leaf+strings.Repeat(" ", n-len(leaf)))))
-		require.NotNil(t, m.Merged)
-		assert.Equal(t, n > 256<<10, m.Merged.Truncated)
-		if n == 256<<10 {
-			require.Len(t, m.Merged.Items, 1)
-			assert.Equal(t, "ok", m.Merged.Items[0].Text)
-		}
+		assert.Len(t, m.Merged.Items, 10_000)
+		assert.Equal(t, n > 10_000, m.Merged.Truncated)
 	}
 	for _, depth := range []int{3, 4} {
 		node := leaf
@@ -182,26 +170,22 @@ func TestMergedEntryContent(t *testing.T) {
 
 func TestMergedSharesBudget(t *testing.T) {
 	t.Parallel()
-	const leaf = `{"msgType":0,"text":[{"txt":"ok"}]}`
-	// Both entries fit individually but exceed the cumulative decoded size.
-	item := encodedItem(leaf + strings.Repeat(" ", 140<<10))
-	m := replayMessage(t, mergedBody(item, item, encodedItem(leaf)))
-	require.NotNil(t, m.Merged)
-	require.Len(t, m.Merged.Items, 3)
-	assert.True(t, m.Merged.Truncated)
-	assert.False(t, m.Merged.Items[0].Invalid)
-	assert.True(t, m.Merged.Items[1].Invalid)
-	assert.Equal(t, "ok", m.Merged.Items[2].Text)
-
-	entries := make([]string, 100)
-	for i := range entries {
-		entries[i] = encodedItem(leaf)
-	}
-	nested := encodedItem(`{"msgType":12,"list":[` + strings.Join(entries, ",") + `]}`)
-	m = replayMessage(t, mergedBody(nested))
+	leaf := encodedItem(`{"msgType":0,"text":[{"txt":"ok"}]}`)
+	nested := encodedItem(`{"msgType":12,"list":[` + strings.Join(slices.Repeat([]string{leaf}, 10_000), ",") + `]}`)
+	m := replayMessage(t, mergedBody(nested))
 	require.NotNil(t, m.Merged)
 	require.Len(t, m.Merged.Items, 1)
 	require.NotNil(t, m.Merged.Items[0].Merged)
-	assert.Len(t, m.Merged.Items[0].Merged.Items, 99)
+	assert.Len(t, m.Merged.Items[0].Merged.Items, 9_999)
 	assert.True(t, m.Merged.Truncated)
+}
+
+func TestLongMergedEntry(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("x", 1<<20)
+	m := replayMessage(t, mergedBody(encodedItem(`{"msgType":0,"text":[{"txt":"`+text+`"}]}`)))
+	require.NotNil(t, m.Merged)
+	assert.False(t, m.Merged.Truncated)
+	require.Len(t, m.Merged.Items, 1)
+	assert.Len(t, m.Merged.Items[0].Text, len(text))
 }

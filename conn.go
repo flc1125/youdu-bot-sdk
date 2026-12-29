@@ -77,8 +77,7 @@ func (cn *conn) roundTrip(ctx context.Context, cmd string, w *ackWaiter, body wi
 	if err := wsjson.Write(ctx, cn.ws, req); err != nil {
 		failure := unknown(err)
 		cn.close(failure.Err)
-		f, _ := cn.acks.abandon(w, false)
-		if f != nil {
+		if f := cn.acks.abandon(w, false); f != nil {
 			return acknowledged(cmd, w.reqID, *f)
 		}
 		return Receipt{}, failure
@@ -93,12 +92,8 @@ func (cn *conn) roundTrip(ctx context.Context, cmd string, w *ackWaiter, body wi
 		cause = fmt.Errorf("connection closed: %w", context.Cause(cn.ctx))
 	}
 	// Replies reuse the callback's reqId. Keep track of the pending ACK before allowing reuse.
-	f, overflow := cn.acks.abandon(w, cmd == wire.CmdRespond && cn.ctx.Err() == nil)
-	if f != nil {
+	if f := cn.acks.abandon(w, cmd == wire.CmdRespond && cn.ctx.Err() == nil); f != nil {
 		return acknowledged(cmd, w.reqID, *f)
-	}
-	if overflow {
-		cn.close(errors.New("youdubot: too many pending reply ACKs"))
 	}
 	return Receipt{}, unknown(cause)
 }

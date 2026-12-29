@@ -293,7 +293,7 @@ func TestSplitReplyRequiresRouteOnlyForMultipleParts(t *testing.T) {
 			in := receive(t, h.ctx, rec.messages)
 			// Reject the whole sequence before the first write.
 			requireNotAttempted(t, in.Reply(h.ctx, youdubot.Text("😀x"), youdubot.WithSplit(2)))
-			// The same callback can still reply without a direct send.
+			// A single-part reply needs only the callback's request ID.
 			require.NoError(t, in.Reply(h.ctx, youdubot.Text("😀"), youdubot.WithSplit(2)))
 		})
 	}

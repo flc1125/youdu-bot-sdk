@@ -70,7 +70,9 @@ type Status struct {
 	RetryCount int
 	// NextRetryAt is the scheduled reconnect time, or zero outside StateRetryWait.
 	NextRetryAt time.Time
-	// BotUserID is the bot's user ID in the organization, from the most recent authentication.
+	// BotUserID is the bot's user ID in the organization, used to match group
+	// mentions. It is separate from the Bot ID passed to [New]. The client
+	// keeps the previous user ID if a reconnect response omits it.
 	BotUserID string
 	// OwnerUserID is the user ID of the current bot owner. It is empty when
 	// disconnected or when the current authentication supplied no owner.
@@ -115,7 +117,8 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 
 // WaitReady waits for an authenticated connection or until ctx is done.
 // It can be called before startup or during reconnects. Once the client
-// stops, WaitReady returns [ErrClosed] wrapping the exit error.
+// stops, WaitReady returns an error that wraps both [ErrClosed] and the
+// reason the client stopped.
 func (c *Client) WaitReady(ctx context.Context) error {
 	_, err := c.waitConn(ctx, true)
 	return err

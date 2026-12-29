@@ -133,7 +133,7 @@ func TestFallbackBeforeWrite(t *testing.T) {
 	t.Parallel()
 
 	// The client stopped between receiving the reply ACK and acquiring
-	// a connection for the direct send.
+	// a connection for the fallback message.
 	in := &Incoming{client: &Client{exitErr: context.Canceled}, route: SingleChat("42")}
 	rejection := &ProtocolError{Command: wire.CmdRespond, Code: CodeContextMissing}
 	receipt, failure := in.sendFallback(t.Context(), wire.Outbound{}, &DeliveryError{Outcome: OutcomeRejected, RequestID: "cb", Err: rejection})

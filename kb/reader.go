@@ -17,15 +17,16 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
-// ErrInvalidScope means a [Reader] has no valid user to read as. It never
-// falls back to the bot's own access.
-var ErrInvalidScope = errors.New("youdubot: knowledge base requires a numeric user ID")
+// ErrInvalidScope means a [Reader] lacks a valid user identity. Reads never
+// fall back to the bot's own permissions.
+var ErrInvalidScope = errors.New("youdubot: knowledge base user ID must be a positive integer")
 
 // Scope selects whose access a [Reader] uses. The zero value is invalid.
 type Scope struct{ gid uint64 }
 
-// AsUser reads with the access of one user. A missing, zero or nonnumeric
-// ID gives a scope whose reads all fail with [ErrInvalidScope].
+// AsUser selects the permissions of the specified user. The ID must be a
+// positive decimal integer that fits in a uint64. An invalid ID produces
+// a scope whose reads fail with [ErrInvalidScope].
 func AsUser(userID string) Scope {
 	gid, err := strconv.ParseUint(userID, 10, 64)
 	if err != nil {

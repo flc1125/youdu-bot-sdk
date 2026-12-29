@@ -12,10 +12,11 @@
 //	})
 //	err := bot.Run(ctx)
 //
-// [Client.OnMessage] receives messages addressed to the bot: direct messages
-// and group mentions. [Client.OnAmbient] receives the rest. Revocations and
-// session changes go to [Client.OnRevoke] and [Client.OnSession]. Errors and
-// panics from callbacks go to [Client.OnError], or to a logger without it.
+// [Client.OnMessage] receives direct messages and group messages that mention
+// the bot. [Client.OnAmbient] receives other messages. Revocations go to
+// [Client.OnRevoke] and session changes go to [Client.OnSession].
+// [Client.OnError] handles errors and panics from these callbacks. If you
+// omit the error handler, the client logs them.
 //
 // # Starting and stopping
 //
@@ -31,16 +32,16 @@
 //
 //	err := bot.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 //
-// A nil error means that the server accepted the message. Any failure is a
-// [*DeliveryError]. Check its Outcome before retrying, because a message with
-// an [OutcomeUnknown] outcome may have been delivered. The client never
-// resends a message by itself. See [WithSplit], [WithFallback] and [WithReceipts].
+// [Client.Send] and [Incoming.Reply] return nil once the server accepts all
+// parts of the message. On failure, check [DeliveryError.Outcome] before
+// retrying. If it is [OutcomeUnknown], verify delivery first to avoid
+// duplicates. See [WithSplit], [WithFallback] and [WithReceipts].
 //
 // # Read-only queries
 //
 // [Client.IM] reads the sessions and history visible to the bot. Check the
 // requester's access before sharing them. [Incoming.KB] reads the knowledge
-// base with the access of the message's sender. Listings are iterators that
+// base using the sender's permissions. Listings are iterators that
 // yield an error once and then stop. [Collect] reads one to the end. Queries
 // use separate V5 authentication and work before startup.
 package youdubot

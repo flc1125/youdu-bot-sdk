@@ -17,25 +17,29 @@ type handlers struct {
 	failure          func(context.Context, error)
 }
 
-// OnMessage handles messages addressed to the bot: direct messages, and group
-// messages that mention it. All others go to [Client.OnAmbient], including
-// messages that only mention everyone.
+// OnMessage handles direct messages and group messages that mention the bot.
+// A direct chat ID must match the sender's user ID. A group mention can reach
+// this handler even if the group ID is missing. For direct-only commands,
+// check that the chat type is [ChatSingle] inside this handler.
 //
-// Register each callback at most once, before the client starts. Registering a
-// nil function, a second one, or one after startup panics. Callbacks without a
-// function are ignored.
+// Call each registration method at most once before starting the client.
+// Passing a nil function, registering twice with the same method or registering
+// after startup causes a panic. The same function can handle both OnMessage
+// and [Client.OnAmbient].
 //
-// Callbacks of all kinds from one chat run one at a time in arrival order.
-// Different chats can run concurrently. The context is canceled at shutdown.
-// A returned error goes to [Client.OnError] and is never retried. So does a
-// panic, as a [*PanicError].
+// Handlers for one chat run one at a time in arrival order. Different chats
+// can run concurrently. The client cancels the context at shutdown and never
+// retries a failed handler. See [Client.OnError] for errors and panics.
 func (c *Client) OnMessage(fn func(context.Context, *Incoming) error) {
 	register(c, "OnMessage", &c.handlers.message, fn)
 }
 
-// OnAmbient handles the messages that are not addressed to the bot. This
-// includes messages whose chat type or direct sender cannot be verified. If the
-// server supplies no user ID for the bot, it also includes group mentions.
+// OnAmbient handles messages that do not qualify for [Client.OnMessage].
+// These include messages with an unknown chat type, unverified direct
+// messages and group messages that mention everyone without mentioning
+// the bot individually. If the bot's user ID is unavailable, all group
+// messages go to OnAmbient.
+// Revocation notices always go to [Client.OnRevoke].
 func (c *Client) OnAmbient(fn func(context.Context, *Incoming) error) {
 	register(c, "OnAmbient", &c.handlers.ambient, fn)
 }
@@ -50,10 +54,11 @@ func (c *Client) OnSession(fn func(context.Context, *SessionEvent) error) {
 	register(c, "OnSession", &c.handlers.session, fn)
 }
 
-// OnError replaces the logging of errors and panics from the other callbacks.
-// It runs before the next callback from the same chat. Without it, errors go
-// to the [WithLogger] logger, or to [slog.Default] if there is none.
-// Cancellation caused by shutdown is not reported.
+// OnError handles errors from the other callbacks, including panics wrapped
+// in [*PanicError]. The handler returns no value and runs before the next
+// callback from the same chat. If you omit it, the client logs failures using
+// the logger set by [WithLogger] or [slog.Default]. The client ignores
+// cancellation errors caused by shutdown.
 func (c *Client) OnError(fn func(context.Context, error)) {
 	register(c, "OnError", &c.handlers.failure, fn)
 }

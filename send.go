@@ -37,15 +37,17 @@ func (o DeliveryOutcome) String() string {
 }
 
 // DeliveryError is returned by every failed [Client.Send] and [Incoming.Reply].
-// Check Outcome before retrying: resending an [OutcomeUnknown] message can duplicate it.
+// Check Outcome before retrying. Resending a message with an [OutcomeUnknown]
+// result can create a duplicate.
 type DeliveryError struct {
 	// Outcome tells whether the message could have been delivered.
 	Outcome DeliveryOutcome
 	// RequestID identifies the failed write, or is empty if there was none.
 	// Replies reuse the callback's request ID, so it is not an idempotency key.
 	RequestID string
-	// Part is the one-based part that failed when using [WithSplit]. Earlier
-	// parts were delivered and later ones were not sent. It is 1 without splitting.
+	// Part is the number of the failed part, starting at 1. The server accepted
+	// all earlier parts. The client skipped all later parts. Without [WithSplit],
+	// Part is always 1.
 	Part int
 	// Err is the cause. If a [WithFallback] send also failed, it wraps that
 	// error first and then the original rejection.
@@ -65,8 +67,8 @@ func (e *DeliveryError) Unwrap() error { return e.Err }
 
 func notAttempted(err error) *DeliveryError { return &DeliveryError{Part: 1, Err: err} }
 
-// Receipt identifies one message accepted by the server. Acceptance does not
-// mean that the message was read.
+// Receipt identifies one message accepted by the server. It does not confirm
+// that the recipient received or read the message.
 type Receipt struct {
 	// RequestID identifies the accepted write.
 	RequestID string
@@ -103,19 +105,22 @@ func (sendOption) sendOption() {}
 
 var errNilDeliveryOption = errors.New("youdubot: delivery option is nil")
 
-// WithFallback lets a reply make one direct send to the chat after an explicit
-// [CodeContextMissing] rejection. The server must have identified the group, or
-// the direct chat and its sender. Timeouts, disconnects and other rejections
-// never trigger a direct send.
+// WithFallback lets [Incoming.Reply] try once to send a new message to the
+// original chat if the server rejects the reply with [CodeContextMissing].
+// This requires a valid group ID or a direct chat ID matching the sender's
+// user ID. Without a verified destination, Reply returns the original rejection.
+// Timeouts, disconnects and other rejections never trigger fallback.
 func WithFallback() ReplyOption {
 	return replyOption(func(o *deliveryOptions) { o.fallback = true })
 }
 
-// WithSplit sends long [Text] as several messages, using [SplitText]. Zero
-// selects [DefaultTextLimit]. Each part waits for the previous one to be accepted.
-// A reply uses the callback for the first part and direct sends for the rest,
-// so a reply that needs several parts requires the same explicit chat as
-// [WithFallback]. It has no effect on [Media].
+// WithSplit uses [SplitText] to send long [Text] in parts. Zero selects
+// [DefaultTextLimit]. The client waits for the server to accept each part
+// before sending the next. WithSplit has no effect on [Media].
+//
+// [Incoming.Reply] sends the first part as a reply and any remaining parts
+// as new messages in the original chat. Only multi-part replies require the
+// same verified destination as [WithFallback].
 func WithSplit(limit int) SendOption {
 	return sendOption{func(o *deliveryOptions) { o.split, o.limit = true, limit }}
 }
@@ -155,7 +160,7 @@ func (c *Client) deliver(ctx context.Context, in *Incoming, to Chat, content Con
 	}
 	if in != nil {
 		if len(bodies) > 1 && to.validate() != nil {
-			return notAttempted(errors.New("youdubot: a reply in several parts requires the original chat ID and type"))
+			return notAttempted(errors.New("youdubot: multi-part replies require a valid group chat ID or a direct chat ID matching the sender's user ID"))
 		}
 		if err := in.lockReply(ctx); err != nil {
 			return notAttempted(err)

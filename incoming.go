@@ -28,11 +28,13 @@ type Incoming struct {
 // server accepts it and a [*DeliveryError] otherwise. By default it makes one
 // attempt. See [WithFallback] and [WithSplit].
 //
-// Concurrent replies to one callback are serialized. Across callbacks with
-// the same request ID, the client waits for the active write to finish.
-// If that write times out with an ACK still pending, the client reconnects
-// before reusing the ID. It also reconnects when too many replies await late ACKs.
-// A missing callback or request ID gives [ErrNotReplyable].
+// The client sends replies with the same request ID one at a time. After a
+// timeout, it reconnects if the previous ACK is still missing when the next
+// reply needs that ID. If the late ACK arrives first, it can reuse the connection.
+// It also reconnects if more than 1,024 replies on one connection await late ACKs.
+//
+// If the message lacks a callback or request ID, the returned [*DeliveryError]
+// wraps [ErrNotReplyable]. Use [errors.Is] to check for it.
 func (in *Incoming) Reply(ctx context.Context, content Content, opts ...ReplyOption) error {
 	if in == nil || in.client == nil || in.reqID == "" {
 		return notAttempted(ErrNotReplyable)
@@ -47,9 +49,9 @@ func (in *Incoming) Reply(ctx context.Context, content Content, opts ...ReplyOpt
 	return in.client.deliver(ctx, in, in.route, content, options)
 }
 
-// KB reads the knowledge base with the access of the message's original sender.
-// Keep the reader within that sender's request. If the callback had no numeric
-// sender, every read fails with [kb.ErrInvalidScope].
+// KB reads the knowledge base using the original sender's permissions.
+// Use the reader only for that sender's request. If the sender's user ID is
+// invalid according to [kb.AsUser], reads fail with [kb.ErrInvalidScope].
 func (in *Incoming) KB() *kb.Reader {
 	if in == nil || in.client == nil {
 		return kb.NewReader(nil, kb.Scope{})
@@ -77,7 +79,7 @@ func (in *Incoming) respond(ctx context.Context, body wire.Outbound, fallback bo
 	return in.sendFallback(ctx, body, rejected)
 }
 
-// sendFallback describes the direct send, unless that was never written.
+// sendFallback reports the original rejection if no fallback write was attempted.
 func (in *Incoming) sendFallback(ctx context.Context, body wire.Outbound, rejected *DeliveryError) (Receipt, *DeliveryError) {
 	receipt, failure := in.client.send(ctx, in.route, body)
 	if failure == nil {

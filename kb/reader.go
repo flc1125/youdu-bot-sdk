@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"iter"
 	"net/http"
 	"net/url"
@@ -100,52 +99,30 @@ func pathID(id string) (string, error) {
 	return url.PathEscape(id), nil
 }
 
+// list validates a whole page before yielding any of its records.
 func list[T any](ctx context.Context, r *Reader, path string, flat bool, decode func(wire.KBRecord, json.RawMessage) T) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
-		for page, err := range pages(ctx, r, path, flat, decode) {
-			if err != nil {
-				var zero T
-				yield(zero, err)
-				return
-			}
-			for _, record := range page {
-				if !yield(record, nil) {
-					return
-				}
-			}
-		}
-	}
-}
-
-// pages validates a whole page before yielding any of its records.
-func pages[T any](ctx context.Context, r *Reader, path string, flat bool, decode func(wire.KBRecord, json.RawMessage) T) iter.Seq2[[]T, error] {
-	return func(yield func([]T, error) bool) {
+		var zero T
 		args := map[string]any{"limit": 500}
 		if flat {
 			args["flat"] = true
 		}
 		seen := make(map[string]bool)
-		remaining, cursorBytes := v5.MaxBytes, v5.MaxBytes
-		for range 100 {
-			if err := ctx.Err(); err != nil {
-				yield(nil, err)
-				return
-			}
+		for {
 			var page wire.KBPage
 			if err := r.query(ctx, path, args, &page); err != nil {
-				yield(nil, err)
+				yield(zero, err)
 				return
 			}
 			if page.Records == nil || page.NextCursor == nil {
-				yield(nil, v5.ErrInvalidResponse)
+				yield(zero, v5.ErrInvalidResponse)
 				return
 			}
 			records := make([]T, len(page.Records))
 			for i, raw := range page.Records {
 				var rec wire.KBRecord
-				remaining -= len(raw)
-				if remaining < 0 || raw[0] != '{' || json.Unmarshal(raw, &rec) != nil {
-					yield(nil, v5.ErrInvalidResponse)
+				if raw[0] != '{' || json.Unmarshal(raw, &rec) != nil {
+					yield(zero, v5.ErrInvalidResponse)
 					return
 				}
 				records[i] = decode(rec, raw)
@@ -153,21 +130,20 @@ func pages[T any](ctx context.Context, r *Reader, path string, flat bool, decode
 			// Record errors take precedence over cursor errors.
 			cursor := *page.NextCursor
 			if seen[cursor] {
-				yield(nil, v5.ErrInvalidCursor)
+				yield(zero, v5.ErrInvalidCursor)
 				return
 			}
-			if !yield(records, nil) || cursor == "" {
-				return
+			for _, record := range records {
+				if !yield(record, nil) {
+					return
+				}
 			}
-			cursorBytes -= len(cursor)
-			if cursorBytes < 0 {
-				yield(nil, v5.ErrPaginationLimit)
+			if cursor == "" {
 				return
 			}
 			seen[cursor] = true
 			args["cursor"] = cursor
 		}
-		yield(nil, fmt.Errorf("%w: knowledge base listing exceeded 100 pages", v5.ErrPaginationLimit))
 	}
 }
 
@@ -237,15 +213,10 @@ func (r *Reader) ReadDocuments(ctx context.Context, docIDs []string) ([]ReadResu
 		}
 	}
 	results := make([]ReadResult, 0, len(docIDs))
-	remaining := v5.MaxBytes
 	for _, id := range docIDs {
 		doc, err := r.ReadDocument(ctx, id)
 		if err != nil && !documentError(err) {
 			return results, err
-		}
-		remaining -= len(doc.Raw)
-		if remaining < 0 {
-			return results, v5.ErrInvalidResponse
 		}
 		results = append(results, ReadResult{DocID: id, Document: doc, Err: err})
 	}

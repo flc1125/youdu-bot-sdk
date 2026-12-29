@@ -64,7 +64,7 @@ func TestDeliveryLabels(t *testing.T) {
 func TestDeliveryErrorOmitsServerMessages(t *testing.T) {
 	t.Parallel()
 	cause := &youdubot.ProtocolError{Command: "send_msg", Code: 403, Message: "private detail"}
-	err := &youdubot.DeliveryError{Outcome: youdubot.Rejected, RequestID: "id", Part: 2, Err: cause}
+	err := &youdubot.DeliveryError{Outcome: youdubot.OutcomeRejected, RequestID: "id", Part: 2, Err: cause}
 	assert.ErrorIs(t, err, cause)
 	assert.ErrorContains(t, err, "part 2")
 	assert.ErrorContains(t, err, "403")
@@ -112,12 +112,12 @@ func TestConcurrentDeliveryOutcome(t *testing.T) {
 	assert.Equal(t, id, first.RequestID)
 	assert.Equal(t, receive(t, h.ctx, secondID), second.RequestID)
 	assert.NotEqual(t, first.RequestID, second.RequestID)
-	assert.Equal(t, youdubot.Unknown, first.Outcome)
+	assert.Equal(t, youdubot.OutcomeUnknown, first.Outcome)
 	assert.ErrorIs(t, firstErr, youdubot.ErrDeliveryUnknown)
 	session, ok := errors.AsType[*youdubot.ProtocolError](firstErr)
 	require.True(t, ok)
 	assert.Equal(t, "session", session.Command)
-	assert.Equal(t, youdubot.Rejected, second.Outcome)
+	assert.Equal(t, youdubot.OutcomeRejected, second.Outcome)
 	assert.NotErrorIs(t, secondErr, youdubot.ErrDeliveryUnknown)
 	rejected, ok := errors.AsType[*youdubot.ProtocolError](secondErr)
 	require.True(t, ok)
@@ -169,7 +169,7 @@ func testAcknowledged(t *testing.T) {
 	perr, ok := errors.AsType[*youdubot.ProtocolError](err)
 	require.True(t, ok)
 	assert.Equal(t, 403, perr.Code)
-	assert.Equal(t, youdubot.Rejected, deliveryFailure(t, err).Outcome)
+	assert.Equal(t, youdubot.OutcomeRejected, deliveryFailure(t, err).Outcome)
 	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 
 	ctx, cancel := context.WithCancel(h.ctx)
@@ -209,15 +209,15 @@ func testUnknownDelivery(t *testing.T) {
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	first := deliveryFailure(t, err)
-	assert.Equal(t, youdubot.Unknown, first.Outcome)
+	assert.Equal(t, youdubot.OutcomeUnknown, first.Outcome)
 	assert.NotEmpty(t, first.RequestID)
 	second := deliveryFailure(t, client.Send(h.ctx, in.Chat, youdubot.Text("rejected")))
-	assert.Equal(t, youdubot.Rejected, second.Outcome)
+	assert.Equal(t, youdubot.OutcomeRejected, second.Outcome)
 	assert.NotEqual(t, first.RequestID, second.RequestID)
 	err = in.Reply(h.ctx, youdubot.Text("disconnect"))
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 	last := deliveryFailure(t, err)
-	assert.Equal(t, youdubot.Unknown, last.Outcome)
+	assert.Equal(t, youdubot.OutcomeUnknown, last.Outcome)
 	assert.Equal(t, "cb", last.RequestID)
 }

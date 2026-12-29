@@ -51,15 +51,14 @@ func (r *Reader) Sessions(ctx context.Context, q SessionQuery) (SessionPage, err
 }
 
 // AllSessions yields every session visible to the bot, following the server's
-// cursors across empty pages. It stops after yielding an error. A listing is
-// limited to 10,000 pages and 32 MiB of request cursors. Use [Reader.Sessions]
-// to keep a cursor and resume later.
+// cursors across empty pages. It stops after yielding an error, including when
+// the server repeats a cursor. Use [Reader.Sessions] to keep a cursor and
+// resume later.
 func (r *Reader) AllSessions(ctx context.Context) iter.Seq2[Session, error] {
 	return func(yield func(Session, error) bool) {
 		var q SessionQuery
 		seen := map[string]bool{"": true}
-		remaining := v5.MaxBytes
-		for range 10_000 {
+		for {
 			page, err := r.Sessions(ctx, q)
 			if err == nil && page.HasMore && seen[page.NextCursor] {
 				err = v5.ErrInvalidCursor
@@ -78,11 +77,7 @@ func (r *Reader) AllSessions(ctx context.Context) iter.Seq2[Session, error] {
 			}
 			q.Cursor = page.NextCursor
 			seen[q.Cursor] = true
-			if remaining -= len(q.Cursor); remaining < 0 {
-				break
-			}
 		}
-		yield(Session{}, v5.ErrPaginationLimit)
 	}
 }
 

@@ -198,7 +198,7 @@ func deliveryFailure(t *testing.T, err error) *youdubot.DeliveryError {
 func requireNotAttempted(t *testing.T, err error) {
 	t.Helper()
 	failure := deliveryFailure(t, err)
-	assert.Equal(t, youdubot.NotAttempted, failure.Outcome)
+	assert.Equal(t, youdubot.OutcomeNotAttempted, failure.Outcome)
 	assert.Empty(t, failure.RequestID)
 	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 }

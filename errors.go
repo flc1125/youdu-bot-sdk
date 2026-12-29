@@ -67,6 +67,19 @@ func (e *MediaHTTPError) Error() string {
 	return fmt.Sprintf("youdubot: %s failed (HTTP %d)", e.Operation, e.HTTPStatus)
 }
 
+// PanicError reports a panic in a callback. It goes to [Client.OnError].
+type PanicError struct {
+	// Value is the value passed to panic.
+	Value any
+	// Stack is the stack trace of the callback.
+	Stack []byte
+}
+
+// Error returns the panic value without the stack trace.
+func (e *PanicError) Error() string {
+	return fmt.Sprintf("youdubot: callback panicked: %v", e.Value)
+}
+
 func ackError(command string, f wire.Frame) error {
 	if f.Code == nil {
 		return fmt.Errorf("youdubot: %s ACK has no errCode", command)

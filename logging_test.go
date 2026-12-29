@@ -1,10 +1,12 @@
 package youdubot_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,20 +15,6 @@ import (
 
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
-
-type pausedLog struct {
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-}
-
-func (p *pausedLog) Write(data []byte) (int, error) {
-	if strings.Contains(string(data), "queue is full") {
-		p.once.Do(func() { close(p.entered) })
-		<-p.release
-	}
-	return len(data), nil
-}
 
 type diagnosticWriter chan string
 
@@ -56,38 +44,34 @@ func TestMalformedCallbackLog(t *testing.T) {
 	}
 }
 
-func TestSlowLoggerDoesNotBlockACKs(t *testing.T) {
+func TestLoggerReceivesEveryFailure(t *testing.T) {
 	t.Parallel()
-	p := &pausedLog{entered: make(chan struct{}), release: make(chan struct{})}
+	const count = 100
 	server := newFakeServer(t, func(s fakeSocket) {
-		if _, ok := s.accept(map[string]any{"token": "session"}); !ok {
+		if _, ok := s.accept(map[string]any{"token": "session", "gid": 71}); !ok {
 			return
 		}
-		for range 100 {
+		for range count {
 			if !s.message("cb", textMessage) {
 				return
 			}
 		}
-		if f, ok := s.read(); ok && s.ack(f, 0, nil) {
-			s.drain()
-		}
+		s.drain()
 	}, nil)
-	c := newClient(t, server, youdubot.WithLogger(slog.New(slog.NewTextHandler(p, nil))),
-		youdubot.WithQueueSize(1), youdubot.WithAckTimeout(time.Second), youdubot.WithHeartbeat(50*time.Millisecond, 2*time.Second))
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	var logs bytes.Buffer // The handler serializes writes. Read it only after shutdown.
+	client := newClient(t, server, youdubot.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	var calls atomic.Int32
+	finished := make(chan struct{})
+	client.OnMessage(func(context.Context, *youdubot.Incoming) error {
+		if calls.Add(1) == count {
+			close(finished)
+		}
+		return errors.New("message failed")
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	handlers{Message: func(ctx context.Context, _ *youdubot.Incoming) { <-ctx.Done() }}.register(c)
-	runCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	require.NoError(t, c.Start(runCtx))
-	defer func() { _ = c.Close() }()
-	defer close(p.release)
-	receive(t, ctx, p.entered)
-	require.NoError(t, c.Send(ctx, youdubot.SingleChat("42"), youdubot.Text("independent")))
-	assert.EqualValues(t, 99, c.Status().Dropped)
-	receive(t, ctx, server.pings)
-	stop()
-	stopped := make(chan error, 1)
-	go func() { stopped <- c.Wait() }()
-	require.ErrorIs(t, receive(t, ctx, stopped), context.Canceled)
+	require.NoError(t, client.Start(ctx))
+	receive(t, ctx, finished)
+	require.NoError(t, client.Close())
+	assert.Equal(t, count, strings.Count(logs.String(), "message failed"), "neither load nor shutdown loses failures")
 }

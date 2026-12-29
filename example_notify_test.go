@@ -38,7 +38,7 @@ func notify(ctx context.Context, client *youdubot.Client, to youdubot.Chat) erro
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := client.Send(sendCtx, to, youdubot.Text("Task complete"))
-	if failure, ok := errors.AsType[*youdubot.DeliveryError](err); ok && failure.Outcome == youdubot.Unknown {
+	if failure, ok := errors.AsType[*youdubot.DeliveryError](err); ok && failure.Outcome == youdubot.OutcomeUnknown {
 		return fmt.Errorf("check delivery of request %s before retrying: %w", failure.RequestID, err)
 	}
 	return err

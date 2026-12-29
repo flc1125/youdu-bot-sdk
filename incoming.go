@@ -84,7 +84,7 @@ func (in *Incoming) sendFallback(ctx context.Context, body wire.Outbound, reject
 		return receipt, nil
 	}
 	err := fmt.Errorf("fallback failed: %w (after reply: %w)", failure.Err, rejected.Err)
-	if failure.Outcome == NotAttempted {
+	if failure.Outcome == OutcomeNotAttempted {
 		failure = rejected
 	}
 	failure.Err = err
@@ -93,5 +93,5 @@ func (in *Incoming) sendFallback(ctx context.Context, body wire.Outbound, reject
 
 func (e *DeliveryError) contextMissing() bool {
 	rejected, ok := errors.AsType[*ProtocolError](e.Err)
-	return ok && e.Outcome == Rejected && rejected.Code == CodeContextMissing
+	return ok && e.Outcome == OutcomeRejected && rejected.Code == CodeContextMissing
 }

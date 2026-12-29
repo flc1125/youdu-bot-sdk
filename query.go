@@ -11,9 +11,6 @@ import (
 var (
 	// ErrInvalidQueryResponse indicates an invalid or oversized V5 response.
 	ErrInvalidQueryResponse = v5.ErrInvalidResponse
-	// ErrPaginationLimit means a listing would exceed the page or cursor
-	// budget. The caller may have already consumed valid records.
-	ErrPaginationLimit = v5.ErrPaginationLimit
 	// ErrInvalidCursor indicates that a page cannot advance to a new cursor.
 	ErrInvalidCursor = v5.ErrInvalidCursor
 )

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime/debug"
 
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
@@ -26,8 +27,8 @@ type handlers struct {
 //
 // Callbacks of all kinds from one chat run one at a time in arrival order.
 // Different chats can run concurrently. The context is canceled at shutdown.
-// A returned error goes to [Client.OnError] and is never retried. A panic is
-// recovered and logged.
+// A returned error goes to [Client.OnError] and is never retried. So does a
+// panic, as a [*PanicError].
 func (c *Client) OnMessage(fn func(context.Context, *Incoming) error) {
 	register(c, "OnMessage", &c.handlers.message, fn)
 }
@@ -49,7 +50,7 @@ func (c *Client) OnSession(fn func(context.Context, *SessionEvent) error) {
 	register(c, "OnSession", &c.handlers.session, fn)
 }
 
-// OnError replaces the logging of errors returned by the other callbacks.
+// OnError replaces the logging of errors and panics from the other callbacks.
 // It runs before the next callback from the same chat. Without it, errors go
 // to the [WithLogger] logger, or to [slog.Default] if there is none.
 // Cancellation caused by shutdown is not reported.
@@ -106,7 +107,7 @@ func submit[T any](c *Client, d *dispatcher, key Chat, cmd string, fn func(conte
 		return
 	}
 	accepted := d.submit(key, func(ctx context.Context) {
-		if err := fn(ctx, arg); err != nil {
+		if err := recovered(func() error { return fn(ctx, arg) }); err != nil {
 			c.reportError(ctx, err)
 		}
 	})
@@ -119,9 +120,30 @@ func (c *Client) reportError(ctx context.Context, err error) {
 	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 		return
 	}
-	if c.handlers.failure != nil {
-		c.handlers.failure(ctx, err)
+	if fn := c.handlers.failure; fn != nil {
+		c.logFailure("youdubot: OnError failed", recovered(func() error { fn(ctx, err); return nil }))
 		return
 	}
-	c.alert(slog.LevelError, "youdubot: callback failed", "error", err)
+	c.logFailure("youdubot: callback failed", err)
+}
+
+func (c *Client) logFailure(message string, err error) {
+	if err == nil {
+		return
+	}
+	args := []any{"error", err}
+	if p, ok := errors.AsType[*PanicError](err); ok {
+		args = append(args, "stack", string(p.Stack))
+	}
+	c.alert(slog.LevelError, message, args...)
+}
+
+// recovered calls fn and returns a panic as a [*PanicError].
+func recovered(fn func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = &PanicError{Value: r, Stack: debug.Stack()}
+		}
+	}()
+	return fn()
 }

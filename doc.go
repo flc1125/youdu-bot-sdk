@@ -14,8 +14,8 @@
 //
 // [Client.OnMessage] receives messages addressed to the bot: direct messages
 // and group mentions. [Client.OnAmbient] receives the rest. Revocations and
-// session changes go to [Client.OnRevoke] and [Client.OnSession]. Errors that
-// callbacks return go to [Client.OnError], or to a logger without it.
+// session changes go to [Client.OnRevoke] and [Client.OnSession]. Errors and
+// panics from callbacks go to [Client.OnError], or to a logger without it.
 //
 // # Starting and stopping
 //
@@ -33,8 +33,8 @@
 //
 // A nil error means that the server accepted the message. Any failure is a
 // [*DeliveryError]. Check its Outcome before retrying, because a message with
-// an [Unknown] outcome may have been delivered. The client never resends a
-// message by itself. See [WithSplit], [WithFallback] and [WithReceipts].
+// an [OutcomeUnknown] outcome may have been delivered. The client never
+// resends a message by itself. See [WithSplit], [WithFallback] and [WithReceipts].
 //
 // # Read-only queries
 //

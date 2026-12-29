@@ -119,12 +119,12 @@ Register callbacks before starting the client. Each takes one function that retu
 | `OnAmbient` | All other messages, including those that only mention everyone (`in.MentionedAll`) |
 | `OnRevoke` | Notices that a message was revoked |
 | `OnSession` | Session changes, such as the bot joining a group or a group being renamed |
-| `OnError` | Errors returned by the callbacks above |
+| `OnError` | Errors returned by the callbacks above, and their panics as a `*PanicError` |
 
 - Callbacks without a function are ignored and take no queue space.
 - Callbacks of all kinds from one chat run one at a time in arrival order. Different chats can run concurrently.
 - Registering a nil function, the same callback twice, or a callback after startup panics.
-- Without `OnError`, errors go to the `WithLogger` logger, or to `slog.Default()` if there is none. A failed callback is never retried.
+- Without `OnError`, errors and panics go to the `WithLogger` logger, or to `slog.Default()` if there is none. A failed callback is never retried.
 - A message counts as direct only if the server names a single chat whose ID matches the sender. Anything ambiguous goes to `OnAmbient`.
 - Group mentions are matched against the bot's user ID, which the server supplies during authentication. If it is missing, the client logs one warning and group mentions go to `OnAmbient`.
 
@@ -187,9 +187,9 @@ Every failed `Send` or `Reply` returns a `*DeliveryError`. Check `Outcome` befor
 
 | `Outcome` | Meaning | Resending the failed part |
 | --- | --- | --- |
-| `NotAttempted` | Nothing was written. | Safe |
-| `Rejected` | The server refused it. `Err` is a `*ProtocolError` with the code. | Safe |
-| `Unknown` | It was written but not acknowledged. | **May duplicate it** |
+| `OutcomeNotAttempted` | Nothing was written. | Safe |
+| `OutcomeRejected` | The server refused it. `Err` is a `*ProtocolError` with the code. | Safe |
+| `OutcomeUnknown` | It was written but not acknowledged. | **May duplicate it** |
 
 ```go
 err := bot.Send(ctx, to, youdubot.Text(report), youdubot.WithSplit(0))
@@ -260,7 +260,7 @@ for session, err := range bot.IM().AllSessions(ctx) {
 }
 ```
 
-`AllSessions` and `AllMessages` request pages as needed. `Sessions` and `Messages` return a single page with its cursor. `im.Message.Content` is the server's string, which may be Base64 or empty.
+`AllSessions` and `AllMessages` request pages as needed, with no limit on the total. `Sessions` and `Messages` return a single page with its cursor. `im.Message.Content` is the server's string, which may be Base64 or empty.
 
 ### Knowledge base
 
@@ -282,7 +282,7 @@ return in.Reply(ctx, youdubot.Text(doc.Markdown), youdubot.WithSplit(0))
 
 Outside a callback, use `bot.KB(kb.AsUser(userID))` with a user ID that you have verified. A missing or nonnumeric ID gives `kb.ErrInvalidScope`. Reads never fall back to the bot's own access.
 
-An iterator yields an error once and then stops, so check it before concluding that something is missing. `youdubot.Collect` reads a listing to the end:
+Listings have no total limit. An iterator yields an error once and then stops, so check it before concluding that something is missing. `youdubot.Collect` reads a listing to the end:
 
 ```go
 docs, err := youdubot.Collect(in.KB().Documents(ctx, wikiID))
@@ -302,7 +302,7 @@ The V5 requests follow [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 202
 | --- | --- | --- |
 | `WithTLSConfig` | System CAs and Youdu CAs | See [TLS](#tls) below. |
 | `WithDevice` | Detected automatically | Device information shown in Youdu as the machine the bot runs on. |
-| `WithLogger` | None | A `*slog.Logger` for connection diagnostics and problems. Without it, only callback errors, callback panics and the missing bot ID warning are logged, to `slog.Default()`. Entries may be dropped under load or at shutdown. |
+| `WithLogger` | None | A `*slog.Logger` for connection diagnostics and problems. Without it, only callback errors, callback panics and the missing bot ID warning are logged, to `slog.Default()`. It is called synchronously, so a slow handler delays callbacks and ACKs. |
 | `WithStartupTimeout` | 0 (disabled) | Total time for the first authentication, including retries. |
 | `WithHeartbeat` | 30s, 15s | Interval between heartbeats, and how long to wait for a response before reconnecting. |
 | `WithAckTimeout` | 5s | Time limit for each message, from the write until the ACK arrives. |
@@ -319,7 +319,7 @@ The V5 requests follow [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 202
 
 The server can deliver a callback more than once, and the SDK passes each one on. Deduplicate by `Message.UID`, or `Message.ID` if that is empty. Skip empty and `"0"` keys, and scope them to the bot and chat. See the [batch example](metadata_test.go).
 
-Replies to one callback share a request ID, so they are sent one at a time. If a reply times out with its ACK still pending, the client reconnects before reusing the ID. It also reconnects when more than 1,024 replies on one connection await late ACKs. Other messages in flight then fail with `Unknown`.
+Replies to one callback share a request ID, so they are sent one at a time. If a reply times out with its ACK still pending, the client reconnects before reusing the ID. It also reconnects when more than 1,024 replies on one connection await late ACKs. Other messages in flight then fail with `OutcomeUnknown`.
 
 Error strings omit the server's own diagnostics, which may contain private data. They remain available in `ProtocolError.Message`.
 

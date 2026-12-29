@@ -20,6 +20,31 @@ import (
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
+func TestOperationsBeforeStart(t *testing.T) {
+	t.Parallel()
+	server := newFakeServer(t, func(fakeSocket) { t.Error("unexpected connection") }, nil)
+	client := newClient(t, server, youdubot.WithStartupTimeout(time.Millisecond), youdubot.WithAckTimeout(time.Millisecond))
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	to := youdubot.SingleChat("42")
+	result, err := client.Send(ctx, to, youdubot.Text("hello"))
+	require.ErrorIs(t, err, youdubot.ErrNotStarted)
+	assert.Zero(t, result)
+	parts, err := client.SendTextParts(ctx, to, "ab", 1)
+	require.ErrorIs(t, err, youdubot.ErrNotStarted)
+	assert.Zero(t, parts)
+	assert.NoError(t, ctx.Err(), "idle operations must not wait for the caller's deadline")
+	assert.Equal(t, youdubot.StateIdle, client.Status().State)
+
+	_, err = client.Send(ctx, youdubot.Chat{}, youdubot.Text("hello"))
+	assert.ErrorContains(t, err, "chat ID")
+	_, err = client.SendTextParts(ctx, to, "invalid\xff", 1)
+	assert.ErrorContains(t, err, "invalid UTF-8")
+	cancel()
+	_, err = client.Send(ctx, to, youdubot.Text("hello"))
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
 func TestRunWithoutCallbacks(t *testing.T) {
 	t.Parallel()
 	server := newFakeServer(t, func(s fakeSocket) {
@@ -366,6 +391,92 @@ func TestCanceledReplyDoesNotReusePendingRequestID(t *testing.T) {
 	require.NoError(t, receive(t, h.ctx, firstResult))
 	_, err = h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("Following send"))
 	require.NoError(t, err)
+}
+
+func TestLateAckReconnect(t *testing.T) {
+	t.Parallel()
+	var connections atomic.Int32
+	written := make(chan clientFrame, 3)
+	server := newFakeServer(t, func(s fakeSocket) {
+		switch connections.Add(1) {
+		case 1:
+			if _, ok := s.accept(map[string]any{"token": "session"}); !ok ||
+				!s.message("first", textMessage) || !s.message("second", textMessage) {
+				return
+			}
+			for range 3 {
+				f, ok := s.read()
+				if !ok {
+					return
+				}
+				written <- f
+				if f.Cmd == "respond_msg" {
+					barrier, ok := s.read()
+					if !ok || !s.ack(barrier, 0, nil) {
+						return
+					}
+					assert.Equal(t, "send_msg", barrier.Cmd)
+					assert.Equal(t, "barrier", barrier.Body["chatId"])
+				}
+			}
+			_, _, err := s.conn.Read(s.ctx)
+			assert.Error(t, err, "unexpected resend on the retiring connection")
+		case 2:
+			auth, ok := s.accept(map[string]any{"token": "new-session"})
+			if !ok {
+				return
+			}
+			assert.Equal(t, "reconnect", auth.Cmd)
+			s.confirmBarrier() // Only the caller's next send may reach this connection.
+		default:
+			t.Error("unexpected additional reconnect")
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec.handlers())
+	first := receive(t, h.ctx, rec.messages)
+	second := receive(t, h.ctx, rec.messages)
+	youdubot.ReserveLateACKs(h.client, 1)
+	abandon := func(in *youdubot.Incoming, id string) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(h.ctx)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			result, err := in.Reply(ctx, youdubot.Text("reply"))
+			assert.Equal(t, youdubot.Unknown, result.Outcome())
+			done <- err
+		}()
+		f := receive(t, h.ctx, written)
+		require.Equal(t, "respond_msg", f.Cmd)
+		require.Equal(t, id, f.Headers.ReqID)
+		// A subsequent write on the same socket must finish before we
+		// cancel. Canceling during the reply write could close it directly.
+		h.sendBarrier(t)
+		cancel()
+		err := receive(t, h.ctx, done)
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+	}
+	abandon(first, "first")
+	assert.EqualValues(t, 1, connections.Load())
+	pending := make(chan youdubot.DeliveryResult, 1)
+	go func() {
+		result, err := h.client.Send(h.ctx, youdubot.SingleChat("42"), youdubot.Text("in flight"))
+		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+		assert.ErrorContains(t, err, "too many pending reply ACKs")
+		assert.NotErrorIs(t, err, context.DeadlineExceeded)
+		pending <- result
+	}()
+	sent := receive(t, h.ctx, written)
+	require.Equal(t, "send_msg", sent.Cmd)
+	abandon(second, "second")
+	result := receive(t, h.ctx, pending)
+	assert.Equal(t, sent.Headers.ReqID, result.RequestID)
+	assert.Equal(t, youdubot.Unknown, result.Outcome())
+	assert.Nil(t, result.AckCode)
+	h.sendBarrier(t)
+	assert.EqualValues(t, 2, connections.Load())
 }
 
 func TestTimedOutReplyKeepsConnection(t *testing.T) {

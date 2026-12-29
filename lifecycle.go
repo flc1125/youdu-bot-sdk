@@ -25,16 +25,21 @@ type Run struct {
 	err    error
 }
 
-// Close stops the client and waits for active callbacks to return. Repeated
-// calls are safe. To stop from a callback, cancel the parent context instead
-// of waiting for the callback itself.
+// Stop requests shutdown without waiting for callbacks or cleanup. It is
+// safe to call repeatedly, including from a callback. Use [Run.Wait] outside
+// the callback to wait for cleanup and retrieve the exit error.
+func (r *Run) Stop() { r.cancel() }
+
+// Close calls [Run.Stop] and waits for cleanup, including active callbacks.
+// Repeated calls are safe. Inside a callback, use [Run.Stop] and return.
 func (r *Run) Close() {
-	r.cancel()
+	r.Stop()
 	<-r.done
 }
 
 // Wait blocks until shutdown completes and returns the exit error, including
-// [context.Canceled] when [Run.Close] stops the client.
+// [context.Canceled] when [Run.Stop] or [Run.Close] stops the client.
+// A callback must return before Wait can finish.
 func (r *Run) Wait() error {
 	<-r.done
 	return r.err
@@ -45,7 +50,9 @@ func (r *Run) Wait() error {
 // The supplied context controls the entire lifetime. [WithStartupTimeout]
 // limits only the first authentication, including retries.
 //
-// Cancel ctx or call [Run.Close] to stop the client. A [CodeAuthFailed]
+// A callback can run before Start returns. To request shutdown from a
+// callback, cancel ctx or call [Run.Stop] once the handle is available.
+// Outside a callback, [Run.Close] also waits for cleanup. A [CodeAuthFailed]
 // rejection also stops it. On startup failure Start waits for cleanup and
 // returns a nil handle. Each client can start only once, even after failure.
 func (c *Client) Start(ctx context.Context, h Handlers) (*Run, error) {

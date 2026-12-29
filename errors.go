@@ -8,6 +8,9 @@ import (
 )
 
 var (
+	// ErrNotStarted means a send or media operation ran before [Client.Start]
+	// or [Client.Run] began. [Client.WaitReady] can wait across startup.
+	ErrNotStarted = errors.New("youdubot: client has not started")
 	// ErrAlreadyStarted is returned by a second call to [Client.Start] or
 	// [Client.Run] on the same client.
 	ErrAlreadyStarted = errors.New("youdubot: client has already been started")

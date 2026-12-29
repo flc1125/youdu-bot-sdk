@@ -116,7 +116,7 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 // It can be called before startup or during reconnects. Once the client
 // stops, WaitReady returns [ErrClosed] wrapping the exit error.
 func (c *Client) WaitReady(ctx context.Context) error {
-	_, err := c.acquire(ctx)
+	_, err := c.waitConn(ctx, true)
 	return err
 }
 
@@ -142,14 +142,24 @@ func (c *Client) Status() Status {
 	return s
 }
 
-// acquire returns the current authenticated connection, waiting until ctx is done if none is ready.
+// acquire waits for authentication only after the client has started.
 func (c *Client) acquire(ctx context.Context) (*conn, error) {
+	return c.waitConn(ctx, false)
+}
+
+func (c *Client) waitConn(ctx context.Context, waitForStart bool) (*conn, error) {
 	for {
 		c.mu.Lock()
-		cn, exitErr, changed := c.conn, c.exitErr, c.changed
+		started, cn, exitErr, changed := c.started, c.conn, c.exitErr, c.changed
 		c.mu.Unlock()
 		if exitErr != nil {
 			return nil, fmt.Errorf("%w: %w", ErrClosed, exitErr)
+		}
+		if !started && !waitForStart {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, ErrNotStarted
 		}
 		if cn != nil && cn.ctx.Err() == nil {
 			return cn, nil

@@ -72,8 +72,9 @@ func (r DeliveryResult) acknowledged(f wire.Frame) (DeliveryResult, error) {
 // Send sends one message to a chat and returns its request and acknowledgment
 // details. It never splits or retries the message automatically.
 //
-// Send waits for an authenticated connection until ctx is done or
-// the client stops. If Send returns [ErrDeliveryUnknown], the message may
+// Send returns [ErrNotStarted] before startup. Once started, it waits for
+// authentication until ctx is done or the client stops.
+// If Send returns [ErrDeliveryUnknown], the message may
 // have been delivered. The result retains the request ID in that case.
 func (c *Client) Send(ctx context.Context, to Chat, content Content) (DeliveryResult, error) {
 	if err := to.validate(); err != nil {
@@ -88,11 +89,7 @@ func (c *Client) Send(ctx context.Context, to Chat, content Content) (DeliveryRe
 
 func (c *Client) send(ctx context.Context, to Chat, body wire.Outbound) (DeliveryResult, error) {
 	body.ChatID, body.ChatType = to.ID, string(to.Type)
-	cn, err := c.acquire(ctx)
-	if err != nil {
-		return DeliveryResult{}, err
-	}
-	return cn.roundTrip(ctx, wire.CmdSend, wire.NewRequestID(wire.CmdSend), body, c.cfg.ackTimeout)
+	return c.request(ctx, wire.CmdSend, wire.NewRequestID(wire.CmdSend), body)
 }
 
 func outbound(content Content) (wire.Outbound, error) {

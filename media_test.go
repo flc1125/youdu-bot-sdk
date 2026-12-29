@@ -10,12 +10,38 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
+
+func TestMediaBeforeStart(t *testing.T) {
+	t.Parallel()
+	server := newFakeServer(t, func(fakeSocket) { t.Error("unexpected connection") },
+		func(http.ResponseWriter, *http.Request) { t.Error("unexpected media request") })
+	client := newClient(t, server)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var reads int
+	reader := uploadReaderFunc(func([]byte) (int, error) {
+		reads++
+		return 0, io.EOF
+	})
+	media, err := client.Upload(ctx, youdubot.MediaFile, "file.txt", reader)
+	require.ErrorIs(t, err, youdubot.ErrNotStarted)
+	assert.Zero(t, media)
+	assert.Zero(t, reads)
+	body, err := client.Download(ctx, youdubot.Media{ID: "file"})
+	if body != nil {
+		_ = body.Close()
+	}
+	require.ErrorIs(t, err, youdubot.ErrNotStarted)
+	assert.Nil(t, body)
+	assert.NoError(t, ctx.Err(), "idle media operations must not wait for the caller's deadline")
+}
 
 func TestMediaValidatesArgumentsBeforeWaitingForConnection(t *testing.T) {
 	t.Parallel()

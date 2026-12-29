@@ -37,6 +37,62 @@ func TestSessionErrorOmitsServerMetadata(t *testing.T) {
 	}
 }
 
+func TestOperationsDuringConnectionChanges(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c, err := New("localhost", "test-bot", "secret")
+		require.NoError(t, err)
+		c.started = true
+		to := SingleChat("42")
+		ops := []func(context.Context) error{
+			c.WaitReady,
+			func(ctx context.Context) error {
+				_, err := c.Send(ctx, to, Text("hello"))
+				return err
+			},
+			func(ctx context.Context) error {
+				_, err := c.SendTextParts(ctx, to, "ab", 1)
+				return err
+			},
+			func(ctx context.Context) error {
+				_, err := c.Upload(ctx, MediaFile, "file", http.NoBody)
+				return err
+			},
+			func(ctx context.Context) error {
+				body, err := c.Download(ctx, Media{ID: "file"})
+				if body != nil {
+					_ = body.Close()
+				}
+				return err
+			},
+		}
+		for _, state := range []ConnectionState{StateConnecting, StateRetryWait} {
+			if state == StateRetryWait {
+				c.status.NextRetryAt = time.Now().Add(time.Minute)
+			}
+			require.Equal(t, state, c.Status().State)
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, len(ops))
+			for _, op := range ops {
+				go func() { done <- op(ctx) }()
+			}
+			synctest.Wait()
+			assert.Empty(t, done, "operations must wait in %s", state)
+			cancel()
+			for range ops {
+				assert.ErrorIs(t, <-done, context.Canceled)
+			}
+		}
+		c.stop(context.DeadlineExceeded)
+		require.Equal(t, StateStopped, c.Status().State)
+		for _, op := range ops {
+			err := op(t.Context())
+			assert.ErrorIs(t, err, ErrClosed)
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+		}
+	})
+}
+
 func TestLegacyCallbackOrder(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -93,6 +149,20 @@ func TestFallbackBeforeWrite(t *testing.T) {
 	assert.ErrorIs(t, failure.Send, ErrClosed)
 }
 
+func TestCanceledBeforeWriteReleasesWaiter(t *testing.T) {
+	t.Parallel()
+	cn := new(conn)
+	w := cn.acks.expect("callback")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	result, err := cn.roundTrip(ctx, wire.CmdRespond, w, wire.Outbound{}, time.Second)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, NotAttempted, result.Outcome())
+	assert.Empty(t, cn.acks.waiting)
+	assert.Zero(t, cn.acks.late)
+	assert.NotNil(t, cn.acks.expect("callback"))
+}
+
 func TestWriteFailureMarksDeliveryUnknown(t *testing.T) {
 	t.Parallel()
 
@@ -118,7 +188,7 @@ func TestWriteFailureMarksDeliveryUnknown(t *testing.T) {
 	connCtx, cancelConn := context.WithCancelCause(ctx)
 	defer cancelConn(nil)
 	cn := &conn{ws: ws, ctx: connCtx, cancel: cancelConn}
-	result, err := cn.roundTrip(ctx, wire.CmdSend, "request-1", wire.Outbound{}, time.Second)
+	result, err := cn.roundTrip(ctx, wire.CmdSend, cn.acks.expect("request-1"), wire.Outbound{}, time.Second)
 	require.ErrorIs(t, err, ErrDeliveryUnknown)
 	assert.Equal(t, DeliveryResult{Command: wire.CmdSend, RequestID: "request-1"}, result)
 	assert.Equal(t, Unknown, result.Outcome())

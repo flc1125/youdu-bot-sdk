@@ -35,35 +35,20 @@ func testReader(f transport) *Reader {
 	return NewReader(v5.New(&http.Client{Transport: f}, "https://test", "bot", "secret"))
 }
 
-func TestSessionPageBudget(t *testing.T) {
+func TestAllSessionsReadsEveryPage(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, padding string
-		pages         int
-	}{
-		{"pages", "", 10_000},
-		{"cursor bytes", strings.Repeat("x", v5.MaxBytes/4), 4},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var n int
-			r := testReader(func() string {
-				n++
-				return `{"sessions":[{}],"hasMore":true,"nextCursor":"` + strconv.Itoa(n) + tc.padding + `"}`
-			})
-			var records, failures int
-			for _, err := range r.AllSessions(t.Context()) {
-				if err != nil {
-					require.ErrorIs(t, err, v5.ErrPaginationLimit)
-					failures++
-					continue
-				}
-				records++
-			}
-			assert.Equal(t, 1, failures)
-			assert.Equal(t, tc.pages, n)
-			assert.Equal(t, n, records)
-		})
+	const pages = 10_001
+	var n int
+	r := testReader(func() string {
+		n++
+		return `{"sessions":[{}],"hasMore":` + strconv.FormatBool(n < pages) + `,"nextCursor":"` + strconv.Itoa(n) + `"}`
+	})
+	var records int
+	for _, err := range r.AllSessions(t.Context()) {
+		require.NoError(t, err)
+		records++
 	}
+	assert.Equal(t, pages, records)
 }
 
 func BenchmarkMessagePage(b *testing.B) {

@@ -41,12 +41,10 @@ func (c *Client) Start(ctx context.Context) error {
 	// without a value reports startup failure only after shutdown is complete.
 	ready := make(chan struct{}, 1)
 	go func() {
-		c.log = startLogging(ctx, c.cfg.logger)
-		d := newDispatcher(ctx, c.cfg.maxConcurrency, c.cfg.queueSize, c.alert)
+		d := newDispatcher(ctx, c.cfg.maxConcurrency, c.cfg.queueSize)
 		c.stop(c.loop(ctx, d, ready))
 		cancel()
 		d.wait()
-		c.log = nil
 		c.http.CloseIdleConnections()
 		close(done)
 		close(ready)
@@ -142,7 +140,7 @@ func (c *Client) loop(ctx context.Context, d *dispatcher, ready chan<- struct{})
 				ready <- struct{}{}
 				ready = nil
 			}
-			c.log.write(slog.LevelInfo, "youdubot: authenticated", "bot_gid", cn.gid)
+			c.log(slog.LevelInfo, "youdubot: authenticated", "bot_gid", cn.gid)
 			if cn.gid == "" && c.handlers.message != nil && !warned {
 				warned = true
 				c.alert(slog.LevelWarn, "youdubot: server supplied no bot user ID, so group mentions go to OnAmbient instead of OnMessage")
@@ -167,7 +165,7 @@ func (c *Client) loop(ctx context.Context, d *dispatcher, ready chan<- struct{})
 		}
 		delay := c.backoff(attempt)
 		attempt = min(attempt+1, fastRetries)
-		c.log.write(slog.LevelWarn, "youdubot: disconnected", "error", err, "retry_in", delay)
+		c.log(slog.LevelWarn, "youdubot: disconnected", "error", err, "retry_in", delay)
 		if err := c.waitRetry(connectCtx, delay); err != nil {
 			return err
 		}

@@ -36,7 +36,7 @@ func TestReplyFallbackIsPerCall(t *testing.T) {
 	err := in.Reply(h.ctx, youdubot.Text("first"), youdubot.WithFallback(), youdubot.WithFallback())
 	require.ErrorContains(t, err, "fallback failed")
 	first := deliveryFailure(t, err)
-	assert.Equal(t, youdubot.Rejected, first.Outcome)
+	assert.Equal(t, youdubot.OutcomeRejected, first.Outcome)
 	assert.NotEqual(t, "cb", first.RequestID)
 
 	err = in.Reply(h.ctx, youdubot.Text("second"))
@@ -180,12 +180,12 @@ func checkFallback(t *testing.T, chat youdubot.Chat, tc fallbackCase) {
 		assert.ErrorContains(t, err, "1202")
 	}
 	if tc.timeout || tc.cancel || tc.disconnect {
-		assert.Equal(t, youdubot.Unknown, failure.Outcome)
+		assert.Equal(t, youdubot.OutcomeUnknown, failure.Outcome)
 		require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 		assert.Equal(t, tc.cancel, errors.Is(err, context.Canceled))
 		assert.Equal(t, tc.timeout, errors.Is(err, context.DeadlineExceeded))
 	} else {
-		assert.Equal(t, youdubot.Rejected, failure.Outcome)
+		assert.Equal(t, youdubot.OutcomeRejected, failure.Outcome)
 		assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 		// The first protocol error is the one that ended the delivery.
 		rejected, ok := errors.AsType[*youdubot.ProtocolError](err)

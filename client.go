@@ -32,7 +32,6 @@ type Client struct {
 	cfg      config
 	http     *http.Client
 	v5       *v5.Client
-	log      logQueue
 	handlers handlers
 	backoff  func(attempt int) time.Duration
 
@@ -196,7 +195,7 @@ func (c *Client) dropped(cmd string) {
 	c.mu.Lock()
 	c.status.Dropped++
 	c.mu.Unlock()
-	c.log.write(slog.LevelWarn, "youdubot: inbound queue is full, callback dropped", "cmd", cmd)
+	c.log(slog.LevelWarn, "youdubot: inbound queue is full, callback dropped", "cmd", cmd)
 }
 
 // identity is the authentication result kept across connections for reconnect.

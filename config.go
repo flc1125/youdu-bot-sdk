@@ -46,10 +46,12 @@ func WithDevice(d Device) Option {
 	return optionFunc(func(c *config) { c.device = d })
 }
 
-// WithLogger enables best-effort, asynchronous diagnostics. Without it, only
-// callback failures and a missing bot user ID are logged, to [slog.Default]. A full queue
-// drops logs. Shutdown discards queued logs and does not wait for a blocked
-// handler. The logger must remain safe to use until any active call returns.
+// WithLogger enables diagnostics. Without it, only callback failures and a
+// missing bot user ID are logged, to [slog.Default].
+//
+// The client calls the logger synchronously, including while it reads from the
+// connection. A slow handler delays callbacks and acknowledgments. A handler
+// must not call [Client.Close] or [Client.Wait], or wait for a send.
 func WithLogger(l *slog.Logger) Option {
 	return optionFunc(func(c *config) { c.logger = l })
 }

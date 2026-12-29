@@ -53,6 +53,7 @@ Callback functions now return an error. Return failures instead of logging them,
 | --- | --- |
 | `result, err := client.Send(…)` or `in.Reply(…)` | `err := client.Send(…)` or `in.Reply(…)` |
 | `result.Outcome()`, `result.RequestID` on failure | `Outcome` and `RequestID` of the `*DeliveryError` |
+| `youdubot.NotAttempted`, `Unknown`, `Rejected` | `youdubot.OutcomeNotAttempted`, `OutcomeUnknown`, `OutcomeRejected` |
 | `result.MessageID`, `result.MessageUID` on success | `youdubot.WithReceipts(&receipts)` |
 | `youdubot.Accepted` | A nil error |
 | `result.AckCode` | `Code` of the wrapped `*ProtocolError` |
@@ -64,7 +65,7 @@ Callback functions now return an error. Return failures instead of logging them,
 
 ```go
 err := client.Send(ctx, to, content)
-if failure, ok := errors.AsType[*youdubot.DeliveryError](err); ok && failure.Outcome == youdubot.Unknown {
+if failure, ok := errors.AsType[*youdubot.DeliveryError](err); ok && failure.Outcome == youdubot.OutcomeUnknown {
 	// The message may have been delivered. Check before sending it again.
 }
 ```
@@ -81,6 +82,7 @@ if failure, ok := errors.AsType[*youdubot.DeliveryError](err); ok && failure.Out
 | `reader.ListWikis`, `ListDocuments`, `ListVersions` | `youdubot.Collect(reader.Wikis(ctx))`, and likewise `Documents` and `Versions` |
 | `*youdubot.KnowledgeBase` | `*kb.Reader` |
 | `youdubot.ErrUntrustedSender` | `kb.ErrInvalidScope` |
+| `youdubot.ErrPaginationLimit` | Removed. Listings have no page or total size limit. |
 
 The `All…` methods always start at the first page. To resume from a cursor, use the single-page methods.
 
@@ -104,6 +106,8 @@ The `im` types no longer carry JSON tags. If you store them as JSON, define your
 - Forwarded entries encoded as GB18030 or GBK are decoded instead of being marked `Invalid`.
 - Chat types are matched without regard to case, and `direct` and `groupchat` are recognized. Event types such as `SESSION_UPDATE` are recognized too.
 - Without `WithLogger`, callback errors, callback panics and the missing bot ID warning go to `slog.Default()`.
+- A panic in a callback goes to `OnError` as a `*PanicError`. Without `OnError` it is logged with its value and stack.
+- `WithLogger` is called synchronously again, and entries are no longer dropped.
 
 ## Behavior changes
 
@@ -124,7 +128,7 @@ These apply when upgrading from v0.2.0.
 
 - `encoding/json` ignores `Raw` fields and `ProtocolError.Message` when encoding and decoding. To keep the raw data, store it in your own struct.
 - Error strings omit server diagnostics, URLs and raw values. Use `Code` and `Command` of a `*ProtocolError`. A non-200 media response is a `*MediaHTTPError`.
-- `WithLogger` writes through a bounded queue. Entries may be dropped under load or at shutdown.
+- A panic in a callback goes to `OnError` if you register it. Otherwise it is logged.
 
 ### Media
 

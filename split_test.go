@@ -166,16 +166,16 @@ func checkSplit(t *testing.T, name string) {
 	assert.Equal(t, receive(t, h.ctx, failedID), failure.RequestID)
 	switch name {
 	case "reject":
-		assert.Equal(t, youdubot.Rejected, failure.Outcome)
+		assert.Equal(t, youdubot.OutcomeRejected, failure.Outcome)
 		perr, ok := errors.AsType[*youdubot.ProtocolError](err)
 		require.True(t, ok)
 		assert.Equal(t, 403, perr.Code)
 	case "timeout":
-		assert.Equal(t, youdubot.Unknown, failure.Outcome)
+		assert.Equal(t, youdubot.OutcomeUnknown, failure.Outcome)
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	case "cancel":
-		assert.Equal(t, youdubot.Unknown, failure.Outcome)
+		assert.Equal(t, youdubot.OutcomeUnknown, failure.Outcome)
 		assert.ErrorIs(t, err, context.Canceled)
 		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	}
@@ -236,11 +236,11 @@ func TestSplitFirstPartRejected(t *testing.T) {
 	in := receive(t, h.ctx, rec.messages)
 	failure := deliveryFailure(t, h.client.Send(h.ctx, in.Chat, youdubot.Text("ab"), youdubot.WithSplit(1)))
 	assert.Equal(t, 1, failure.Part)
-	assert.Equal(t, youdubot.Rejected, failure.Outcome)
+	assert.Equal(t, youdubot.OutcomeRejected, failure.Outcome)
 	assert.Equal(t, receive(t, h.ctx, sentID), failure.RequestID)
 	failure = deliveryFailure(t, in.Reply(h.ctx, youdubot.Text("ab"), youdubot.WithSplit(1)))
 	assert.Equal(t, 1, failure.Part)
-	assert.Equal(t, youdubot.Rejected, failure.Outcome)
+	assert.Equal(t, youdubot.OutcomeRejected, failure.Outcome)
 	assert.Equal(t, "cb", failure.RequestID)
 	h.sendBarrier(t)
 }

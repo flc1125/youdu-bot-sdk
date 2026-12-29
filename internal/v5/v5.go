@@ -20,9 +20,6 @@ import (
 var (
 	// ErrInvalidResponse indicates an invalid or oversized V5 response.
 	ErrInvalidResponse = errors.New("youdubot: invalid query response")
-	// ErrPaginationLimit means a listing would exceed the page or cursor
-	// budget. The caller may have already consumed valid pages.
-	ErrPaginationLimit = errors.New("youdubot: pagination limit exceeded")
 	// ErrInvalidCursor indicates that a page cannot advance to a new cursor.
 	ErrInvalidCursor = errors.New("youdubot: query cursor did not advance")
 )
@@ -190,8 +187,8 @@ func (c *Client) Query(ctx context.Context, path string, body, dst any) error {
 	}
 }
 
-// MaxBytes limits one response and the records and cursors of one listing.
-const MaxBytes = 32 << 20
+// maxBytes limits one response.
+const maxBytes = 32 << 20
 
 func (c *Client) post(ctx context.Context, path, token string, body, dst any) error {
 	data, err := json.Marshal(body)
@@ -218,11 +215,11 @@ func (c *Client) post(ctx context.Context, path, token string, body, dst any) er
 	if parseErr != nil {
 		return ErrInvalidResponse
 	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, MaxBytes+1))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return err
 	}
-	if len(data) > MaxBytes || json.Unmarshal(data, dst) != nil {
+	if len(data) > maxBytes || json.Unmarshal(data, dst) != nil {
 		return ErrInvalidResponse
 	}
 	return nil

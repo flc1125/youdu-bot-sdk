@@ -1,11 +1,10 @@
 package youdubot_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -278,106 +277,58 @@ func testDocumentCancellation(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Load())
 }
 
-func TestDocumentPageLimits(t *testing.T) {
-	for _, more := range []bool{false, true} {
-		t.Run(fmt.Sprintf("page 100 has next=%t", more), func(t *testing.T) {
-			var calls atomic.Int32
-			h, reader := startKB(t, func(w http.ResponseWriter, r *http.Request) {
-				n := calls.Add(1)
-				if n > 100 {
-					t.Error("requested page 101")
-					return
-				}
-				var args struct{ Cursor string }
-				assert.NoError(t, json.NewDecoder(r.Body).Decode(&args))
-				if n > 1 {
-					assert.Equal(t, fmt.Sprint(n-1), args.Cursor)
-				}
-				next := fmt.Sprint(n)
-				if n == 100 && !more {
-					next = ""
-				}
-				queryReply(t, w, 200, 0, `{"records":[{}],"nextCursor":"`+next+`"}`)
-			})
-			var pages, failures int
-			for doc, err := range reader.Documents(h.ctx, "w") {
-				if err != nil {
-					assert.ErrorContains(t, err, "100 pages")
-					assert.ErrorIs(t, err, youdubot.ErrPaginationLimit)
-					assert.Zero(t, doc)
-					failures++
-					continue
-				}
-				pages++
-			}
-			assert.Equal(t, 100, pages)
-			assert.EqualValues(t, 100, calls.Load())
-			if more {
-				assert.Equal(t, 1, failures)
-			} else {
-				assert.Zero(t, failures)
-			}
-		})
-	}
+func TestDocumentsReadsEveryPage(t *testing.T) {
+	t.Parallel()
+	const pages = 101
+	var calls atomic.Int32
+	h, reader := startKB(t, func(w http.ResponseWriter, _ *http.Request) {
+		next := ""
+		if n := calls.Add(1); n < pages {
+			next = fmt.Sprint(n)
+		}
+		queryReply(t, w, 200, 0, `{"records":[{}],"nextCursor":"`+next+`"}`)
+	})
+	docs, err := youdubot.Collect(reader.Documents(h.ctx, "w"))
+	require.NoError(t, err)
+	assert.Len(t, docs, pages)
+	assert.EqualValues(t, pages, calls.Load())
+}
 
-	// Padding inside the object counts toward both limits. Trailing
-	// whitespace outside the JSON counts only toward the response limit.
+func TestDocumentResponseLimit(t *testing.T) {
+	// The limit applies to each response, so two full pages are accepted.
 	const (
-		limit  = 32 << 20
-		prefix = `{"records":[`
-		suffix = `],"nextCursor":"next"}`
-		spare  = len(prefix) + len(suffix)
+		limit = 32 << 20
+		head  = `{"records":[{`
 	)
-	payload := bytes.Repeat([]byte(" "), limit+1)
-	copy(payload, prefix+"{")
-	copy(payload[limit-len(suffix)-1:], "}"+suffix)
+	page := func(size int, next string) []byte {
+		tail := `}],"nextCursor":"` + next + `"}`
+		return []byte(head + strings.Repeat(" ", size-len(head)-len(tail)) + tail)
+	}
 	for _, tc := range []struct {
-		name          string
-		first, second int
-		wantPages     int
+		name      string
+		second    int
+		wantError error
 	}{
-		{"exact response and total", limit, spare, 2},
-		{"response over by one", limit + 1, 0, 0},
-		{"total over by one", limit, spare + 1, 1},
+		{"at limit", limit, nil},
+		{"over by one", limit + 1, youdubot.ErrInvalidQueryResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			h, reader := startKB(t, func(w http.ResponseWriter, _ *http.Request) {
-				switch calls.Add(1) {
-				case 1:
-					w.Header().Set("xy-status-code", "0")
-					_, err := w.Write(payload[:tc.first])
-					assert.NoError(t, err)
-				case 2:
-					if tc.second < 2 {
-						t.Error("unexpected second page")
-						return
-					}
-					record := "{" + string(bytes.Repeat([]byte(" "), tc.second-2)) + "}"
-					queryReply(t, w, 200, 0, prefix+record+`],"nextCursor":""}`)
-				default:
-					t.Error("unexpected page")
+				body := page(limit, "next")
+				if calls.Add(1) == 2 {
+					body = page(tc.second, "")
 				}
+				w.Header().Set("xy-status-code", "0")
+				_, err := w.Write(body)
+				assert.NoError(t, err)
 			})
-			var sizes []int
-			var failures int
-			for doc, err := range reader.Documents(h.ctx, "w") {
-				if err != nil {
-					assert.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
-					assert.Zero(t, doc)
-					failures++
-					continue
-				}
-				sizes = append(sizes, len(doc.Raw))
+			docs, err := youdubot.Collect(reader.Documents(h.ctx, "w"))
+			require.ErrorIs(t, err, tc.wantError)
+			assert.EqualValues(t, 2, calls.Load())
+			if tc.wantError == nil {
+				assert.Len(t, docs, 2)
 			}
-			require.Len(t, sizes, tc.wantPages)
-			if tc.wantPages == 2 {
-				assert.Equal(t, limit, sizes[0]+sizes[1])
-				assert.Zero(t, failures)
-			} else {
-				assert.Equal(t, 1, failures)
-			}
-			assert.EqualValues(t, len(sizes)+failures, calls.Load())
 		})
 	}
 }

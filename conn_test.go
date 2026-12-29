@@ -93,7 +93,7 @@ func TestOperationsDuringConnectionChanges(t *testing.T) {
 func TestLegacyCallbackOrder(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		d := newDispatcher(t.Context(), 6, 6, nil)
+		d := newDispatcher(t.Context(), 6, 6)
 		release := make(chan struct{})
 		seen := make(chan string, 6)
 		c, cn := new(Client), new(conn)
@@ -136,10 +136,10 @@ func TestFallbackBeforeWrite(t *testing.T) {
 	// a connection for the direct send.
 	in := &Incoming{client: &Client{exitErr: context.Canceled}, route: SingleChat("42")}
 	rejection := &ProtocolError{Command: wire.CmdRespond, Code: CodeContextMissing}
-	receipt, failure := in.sendFallback(t.Context(), wire.Outbound{}, &DeliveryError{Outcome: Rejected, RequestID: "cb", Err: rejection})
+	receipt, failure := in.sendFallback(t.Context(), wire.Outbound{}, &DeliveryError{Outcome: OutcomeRejected, RequestID: "cb", Err: rejection})
 	assert.Zero(t, receipt)
 	require.NotNil(t, failure)
-	assert.Equal(t, Rejected, failure.Outcome)
+	assert.Equal(t, OutcomeRejected, failure.Outcome)
 	assert.Equal(t, "cb", failure.RequestID)
 	assert.ErrorIs(t, failure, rejection)
 	assert.ErrorIs(t, failure, ErrClosed)
@@ -153,7 +153,7 @@ func TestCanceledBeforeWriteReleasesWaiter(t *testing.T) {
 	cancel()
 	_, failure := cn.roundTrip(ctx, wire.CmdRespond, w, wire.Outbound{}, time.Second)
 	require.ErrorIs(t, failure, context.Canceled)
-	assert.Equal(t, NotAttempted, failure.Outcome)
+	assert.Equal(t, OutcomeNotAttempted, failure.Outcome)
 	assert.Empty(t, cn.acks.waiting)
 	assert.Zero(t, cn.acks.late)
 	assert.NotNil(t, cn.acks.expect("callback"))
@@ -187,7 +187,7 @@ func TestWriteFailureMarksDeliveryUnknown(t *testing.T) {
 	_, failure := cn.roundTrip(ctx, wire.CmdSend, cn.acks.expect("request-1"), wire.Outbound{}, time.Second)
 	require.ErrorIs(t, failure, ErrDeliveryUnknown)
 	assert.Equal(t, "request-1", failure.RequestID)
-	assert.Equal(t, Unknown, failure.Outcome)
+	assert.Equal(t, OutcomeUnknown, failure.Outcome)
 	assert.ErrorIs(t, context.Cause(cn.ctx), failure.Err)
 	assert.Empty(t, cn.acks.waiting)
 }

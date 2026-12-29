@@ -485,7 +485,7 @@ func TestLateAckReconnect(t *testing.T) {
 		err := receive(t, h.ctx, done)
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
-		assert.Equal(t, youdubot.Unknown, deliveryFailure(t, err).Outcome)
+		assert.Equal(t, youdubot.OutcomeUnknown, deliveryFailure(t, err).Outcome)
 	}
 	abandon(first, "first")
 	assert.EqualValues(t, 1, connections.Load())
@@ -502,7 +502,7 @@ func TestLateAckReconnect(t *testing.T) {
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 	failure := deliveryFailure(t, err)
 	assert.Equal(t, sent.Headers.ReqID, failure.RequestID)
-	assert.Equal(t, youdubot.Unknown, failure.Outcome)
+	assert.Equal(t, youdubot.OutcomeUnknown, failure.Outcome)
 	h.sendBarrier(t)
 	assert.EqualValues(t, 2, connections.Load())
 }

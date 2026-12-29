@@ -161,6 +161,48 @@ func TestCallbackErrorsAreLogged(t *testing.T) {
 	}
 }
 
+func TestCallbackPanics(t *testing.T) {
+	t.Parallel()
+	register := func(client *youdubot.Client) {
+		client.OnMessage(func(context.Context, *youdubot.Incoming) error { panic("message panicked") })
+		client.OnAmbient(func(context.Context, *youdubot.Incoming) error { return errors.New("ambient failed") })
+	}
+	t.Run("reported to OnError", func(t *testing.T) {
+		t.Parallel()
+		client := newClient(t, failingCallbacks(t))
+		register(client)
+		failures := make(chan error, 2)
+		client.OnError(func(_ context.Context, err error) { failures <- err })
+		h := run(t, client, handlers{})
+		var failure *youdubot.PanicError
+		require.ErrorAs(t, receive(t, h.ctx, failures), &failure)
+		assert.Equal(t, "message panicked", failure.Value)
+		assert.EqualError(t, failure, "youdubot: callback panicked: message panicked")
+		assert.Contains(t, string(failure.Stack), "handler_test.go")
+		require.EqualError(t, receive(t, h.ctx, failures), "ambient failed", "the next callback still runs")
+	})
+	for _, inOnError := range []bool{false, true} {
+		t.Run(fmt.Sprintf("logged, in OnError=%t", inOnError), func(t *testing.T) {
+			t.Parallel()
+			logs := make(diagnosticWriter, 8)
+			client := newClient(t, failingCallbacks(t),
+				youdubot.WithLogger(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))))
+			register(client)
+			want := []string{"message panicked", "ambient failed"}
+			if inOnError {
+				client.OnError(func(_ context.Context, err error) { panic("OnError got " + err.Error()) })
+				want = []string{"OnError got youdubot: callback panicked: message panicked", "OnError got ambient failed"}
+			}
+			h := run(t, client, handlers{})
+			for i, message := range want {
+				line := receive(t, h.ctx, logs)
+				assert.Contains(t, line, message)
+				assert.Equal(t, i == 0 || inOnError, strings.Contains(line, "handler_test.go"), "only panics have a stack")
+			}
+		})
+	}
+}
+
 func TestMissingBotUserIDWarning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

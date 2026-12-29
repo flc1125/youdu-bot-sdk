@@ -13,23 +13,23 @@ import (
 type DeliveryOutcome uint8
 
 const (
-	// NotAttempted means no write was attempted.
-	NotAttempted DeliveryOutcome = iota
-	// Unknown means a write was attempted without a conclusive ACK.
+	// OutcomeNotAttempted means no write was attempted.
+	OutcomeNotAttempted DeliveryOutcome = iota
+	// OutcomeUnknown means a write was attempted without a conclusive ACK.
 	// The message may have been delivered.
-	Unknown
-	// Rejected means the server explicitly rejected the message.
-	Rejected
+	OutcomeUnknown
+	// OutcomeRejected means the server explicitly rejected the message.
+	OutcomeRejected
 )
 
 // String returns a stable label for logging a delivery outcome.
 func (o DeliveryOutcome) String() string {
 	switch o {
-	case NotAttempted:
+	case OutcomeNotAttempted:
 		return "not_attempted"
-	case Unknown:
+	case OutcomeUnknown:
 		return "unknown"
-	case Rejected:
+	case OutcomeRejected:
 		return "rejected"
 	default:
 		return fmt.Sprintf("DeliveryOutcome(%d)", o)
@@ -37,7 +37,7 @@ func (o DeliveryOutcome) String() string {
 }
 
 // DeliveryError is returned by every failed [Client.Send] and [Incoming.Reply].
-// Check Outcome before retrying: resending an [Unknown] message can duplicate it.
+// Check Outcome before retrying: resending an [OutcomeUnknown] message can duplicate it.
 type DeliveryError struct {
 	// Outcome tells whether the message could have been delivered.
 	Outcome DeliveryOutcome
@@ -215,7 +215,7 @@ func (c *Client) send(ctx context.Context, to Chat, body wire.Outbound) (Receipt
 
 func acknowledged(cmd, reqID string, f wire.Frame) (Receipt, *DeliveryError) {
 	if err := ackError(cmd, f); err != nil {
-		return Receipt{}, &DeliveryError{Outcome: Rejected, RequestID: reqID, Part: 1, Err: err}
+		return Receipt{}, &DeliveryError{Outcome: OutcomeRejected, RequestID: reqID, Part: 1, Err: err}
 	}
 	receipt := Receipt{RequestID: reqID}
 	// Only expose known message identifiers. Never retain raw headers or body.

@@ -102,6 +102,7 @@ func checkSplit(t *testing.T, name string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	failedID := make(chan string, 1)
+	secondRead := make(chan struct{})
 	server := newFakeServer(t, func(s fakeSocket) {
 		if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("source", textMessage) {
 			return
@@ -132,7 +133,10 @@ func checkSplit(t *testing.T, name string) {
 				case "reject":
 					s.ack(frame, 403, nil)
 				case "cancel":
-					cancel()
+					close(secondRead)
+					if !s.ackBarrier() {
+						return
+					}
 				}
 				break
 			}
@@ -147,11 +151,24 @@ func checkSplit(t *testing.T, name string) {
 	in := receive(t, h.ctx, rec.messages)
 	var receipts []youdubot.Receipt
 	const text = youdubot.Text("😀  ab")
+	reply := func() error {
+		return in.Reply(ctx, text, youdubot.WithSplit(2), youdubot.WithReceipts(&receipts))
+	}
 	var err error
-	if name == "send" {
+	switch name {
+	case "send":
 		err = h.client.Send(ctx, in.Chat, text, youdubot.WithSplit(2), youdubot.WithReceipts(&receipts))
-	} else {
-		err = in.Reply(ctx, text, youdubot.WithSplit(2), youdubot.WithReceipts(&receipts))
+	case "cancel":
+		done := make(chan error, 1)
+		go func() { done <- reply() }()
+		receive(t, h.ctx, secondRead)
+		// Cancel while waiting for the ACK. Canceling before the second
+		// write returns can close the WebSocket itself.
+		h.sendBarrier(t)
+		cancel()
+		err = receive(t, h.ctx, done)
+	default:
+		err = reply()
 	}
 	if name == "send" || name == "reply" {
 		require.NoError(t, err)

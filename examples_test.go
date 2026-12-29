@@ -167,13 +167,14 @@ func TestExampleKnowledgeBase(t *testing.T) {
 		{"direct", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, true, false},
 		{"denied", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, true, true},
 		{"group", `{"chatType":"group","chatId":"room","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
+		{"group mention", `{"chatType":"group","chatId":"room","from":{"userId":42},"text":{"content":"/handbook"},"raw":{"decoded":{"atUser":[71]}}}`, false, false},
 		{"other command", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/help"}}`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var queries atomic.Int32
 			server := newFakeServer(t, func(s fakeSocket) {
-				if _, ok := s.accept(map[string]any{"token": "session", "ownerGid": 88}); !ok || !s.message("cb", tc.body) {
+				if _, ok := s.accept(map[string]any{"token": "session", "gid": 71, "ownerGid": 88}); !ok || !s.message("cb", tc.body) {
 					return
 				}
 				if tc.lookup && !tc.denied {
@@ -198,7 +199,11 @@ func TestExampleKnowledgeBase(t *testing.T) {
 			}))
 			rec := newRecorder()
 			h := start(t, server, rec.handlers())
-			err := handbook("guide")(h.ctx, receive(t, h.ctx, rec.messages))
+			in := receive(t, h.ctx, rec.messages)
+			if tc.name == "group mention" {
+				require.True(t, in.Mentioned)
+			}
+			err := handbook("guide")(h.ctx, in)
 			if tc.denied {
 				var denied *youdubot.QueryError
 				require.ErrorAs(t, err, &denied)

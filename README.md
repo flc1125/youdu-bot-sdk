@@ -15,21 +15,23 @@
 
 A Go SDK for [Youdu](https://youdu.cn) digital employees (bots).
 
-- Receive direct messages and group mentions over a long-lived WebSocket connection, with other group messages kept separate
+- Handle direct messages and group mentions separately from other group messages
 - Read quoted replies, merged chat records, mixed attachments and revocation notices
-- Reply to messages, and send text and media to single or group chats
-- Tell rejected messages from ones that may have arrived, fall back to a direct send for expired replies, and split long text
+- Reply to messages and send text or media to direct and group chats
+- Split long text into shorter messages
+- Fall back to a new message in the original chat if the reply context expires
+- Distinguish a rejected message from one that may have arrived
 - Upload and download images, files, voice messages and videos
 - Receive session events, such as the bot joining a group or a group being renamed
 - Query V5 session history and read knowledge base documents and revisions over HTTPS
-- Authentication, heartbeats, reconnects and delivery ACKs are handled for you
-- Embedded Youdu private CAs, so private deployments reached by IP work out of the box
+- Let the SDK manage WebSocket authentication, heartbeats, reconnects and acknowledgments (ACKs)
+- Connect to private deployments by IP using the [embedded Youdu CAs](#tls)
 
 <a name="installation"></a>
 
 ## 📦 Installation
 
-Requires Go 1.26 or later. The package name is `youdubot`. To install the latest tagged release, use the following command and follow the README for that tag.
+The SDK requires Go 1.26 or later. The package name is `youdubot`. To use the latest tagged release, install it with the command below and follow the README for that tag.
 
 ```sh
 go get github.com/flc1125/youdu-bot-sdk@latest
@@ -41,7 +43,7 @@ The examples below use the development API on `main`. To try them before upgradi
 go get github.com/flc1125/youdu-bot-sdk@main
 ```
 
-The [v0.2.0 API](https://github.com/flc1125/youdu-bot-sdk/blob/v0.2.0/README.md) has different handler and send signatures. See the [migration guide](MIGRATING.md) when upgrading from v0.2.0 or an earlier snapshot of `main`.
+The callback API and the signature of `Send` have changed since [v0.2.0](https://github.com/flc1125/youdu-bot-sdk/blob/v0.2.0/README.md). See the [migration guide](MIGRATING.md) if you're upgrading from that release or an earlier snapshot of `main`.
 
 <a name="quick-start"></a>
 
@@ -55,7 +57,7 @@ export YOUDU_BOT_ID='your-bot-id'
 read -rs YOUDU_BOT_SECRET && export YOUDU_BOT_SECRET
 ```
 
-This bot answers direct messages and group messages that mention it:
+This bot replies to direct messages and group messages that mention it.
 
 ```go
 package main
@@ -96,7 +98,7 @@ func main() {
 
 To run the [echo bot](examples/echo) from a checkout of this repository, use `go run ./examples/echo`.
 
-| More examples | What it does | Additional setup |
+| Example | What it does | Additional setup |
 | --- | --- | --- |
 | [Reply to a message](example_reply_test.go) | Reply with a deadline for each message. | None |
 | [Send a notification](example_notify_test.go) | Authenticate, send one message and close the client. | Set `YOUDU_USER_ID` to the recipient's user ID. |
@@ -111,22 +113,22 @@ To run one in your own module, copy its file to `main.go`, change the package to
 
 ### Callbacks
 
-Register callbacks before starting the client. Each takes one function that returns an error.
+Register handlers before starting the client. Each method accepts one function. Only the `OnError` handler has no return value.
 
-| Method | Receives |
-| --- | --- |
-| `OnMessage` | Messages addressed to the bot: direct messages, and group messages that mention it |
-| `OnAmbient` | All other messages, including those that only mention everyone (`in.MentionedAll`) |
-| `OnRevoke` | Notices that a message was revoked |
-| `OnSession` | Session changes, such as the bot joining a group or a group being renamed |
-| `OnError` | Errors returned by the callbacks above, and their panics as a `*PanicError` |
+| Method | Handler signature | Receives |
+| --- | --- | --- |
+| `OnMessage` | `func(context.Context, *youdubot.Incoming) error` | Direct messages and group messages that mention the bot |
+| `OnAmbient` | `func(context.Context, *youdubot.Incoming) error` | Other messages, including those that mention everyone (`in.MentionedAll`) without mentioning the bot individually |
+| `OnRevoke` | `func(context.Context, *youdubot.Revocation) error` | Message revocation notices |
+| `OnSession` | `func(context.Context, *youdubot.SessionEvent) error` | Session changes, such as the bot joining a group or a group being renamed |
+| `OnError` | `func(context.Context, error)` | Errors returned by the other handlers and panics wrapped in `*youdubot.PanicError` |
 
-- Callbacks without a function are ignored and take no queue space. Before authentication, group mentions that need the bot's user ID to select a handler are buffered separately. If that buffer fills, further candidates count toward `Status().Dropped`.
-- Callbacks of all kinds from one chat run one at a time in arrival order. Different chats can run concurrently.
-- Registering a nil function, the same callback twice, or a callback after startup panics.
-- Without `OnError`, errors and panics go to the `WithLogger` logger, or to `slog.Default()` if there is none. A failed callback is never retried.
-- A message counts as direct only if the server names a single chat whose ID matches the sender. Anything ambiguous goes to `OnAmbient`.
-- Group mentions are matched against the bot's user ID, which the server supplies during authentication. If it is missing, the client logs one warning and group mentions go to `OnAmbient`.
+- A direct message reaches `OnMessage` only if the server identifies a direct chat whose ID matches the sender's user ID. For a direct-only command, check `in.Chat.Type == youdubot.ChatSingle` inside `OnMessage`.
+- A group message that mentions the bot reaches `OnMessage` even if the group ID is missing. The SDK matches mentions against `Status().BotUserID`, the user ID supplied during authentication. If that ID is unavailable, group messages go to `OnAmbient`. Clients with an `OnMessage` handler log a warning once.
+- Calling the same registration method twice, passing a nil function or registering after startup causes a panic. You can use the same function for both `OnMessage` and `OnAmbient`.
+- The SDK skips events with no matching handler. Before authentication, it buffers group mentions separately when it needs the bot's user ID to choose a handler. If that buffer fills, additional mentions count toward `Status().Dropped`.
+- Handlers for the same chat run one at a time in arrival order. Different chats can run concurrently.
+- The SDK never retries a failed handler. Without `OnError`, it logs errors and panics using the logger configured with `WithLogger` or, by default, `slog.Default()`.
 
 ### Messages
 
@@ -167,29 +169,31 @@ Forwarded entries are decoded as UTF-8 or GB18030 JSON. An entry that cannot be 
 err := bot.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 ```
 
-Use `SingleChat(userID)` or `GroupChat(chatID)` for the destination. `Send` and `in.Reply` return nil once the server accepts the message. While the client reconnects they wait, so give each call a context deadline.
+Use `SingleChat(userID)` for a direct chat or `GroupChat(chatID)` for a group. `Send` and `in.Reply` return nil once the server accepts all parts of the message. This does not guarantee that the recipient received or read it. Both calls wait during reconnects, so give each call a context deadline.
 
 | Option | Use with | Effect |
 | --- | --- | --- |
 | `WithSplit(limit)` | `Send`, `Reply` | Sends long text in ordered parts of up to `limit` UTF-16 code units, or 4,000 if zero. It stops at the first failure. |
 | `WithReceipts(&receipts)` | `Send`, `Reply` | Appends the request and message IDs of each accepted message. |
-| `WithFallback()` | `Reply` | If the server no longer has the reply context (`1202`), sends the message directly to the original chat, once. |
+| `WithFallback()` | `Reply` | Tries once to send a new message to the original chat if the server rejects the reply with `CodeContextMissing` (`1202`). |
 
 ```go
 err := in.Reply(ctx, youdubot.Text(report), youdubot.WithSplit(0), youdubot.WithFallback())
 ```
 
-With `WithSplit`, a reply sends its first part as the reply and the rest directly to the chat. That and `WithFallback` need a chat that the server identified unambiguously. Text is not split unless you ask. `SplitText` returns the same parts without sending them.
+Text stays in one message unless you enable `WithSplit`. Use `SplitText` to preview the parts. When a reply spans multiple messages, the SDK sends the first part as a reply and the rest as new messages in the original chat. `WithFallback` applies only to the first part.
+
+Fallback and multi-part replies require a valid group ID or a direct chat ID that matches the sender's user ID. Without that information, the SDK skips fallback and rejects multi-part replies before sending any part. A single-part reply can still use the callback's request ID.
 
 ### Delivery errors
 
-Every failed `Send` or `Reply` returns a `*DeliveryError`. Check `Outcome` before retrying:
+Every failed `Send` or `Reply` returns a `*DeliveryError`. Check `Outcome` before deciding whether to retry.
 
-| `Outcome` | Meaning | Resending the failed part |
+| `Outcome` | Meaning | What to do |
 | --- | --- | --- |
-| `OutcomeNotAttempted` | Nothing was written. | Safe |
-| `OutcomeRejected` | The server refused it. `Err` is a `*ProtocolError` with the code. | Safe |
-| `OutcomeUnknown` | It was written but not acknowledged. | **May duplicate it** |
+| `OutcomeNotAttempted` | The SDK never attempted a write. | Address the cause before retrying. |
+| `OutcomeRejected` | The server rejected the request. | Inspect the rejection with `errors.AsType[*youdubot.ProtocolError](err)` before retrying. |
+| `OutcomeUnknown` | The SDK attempted a write but could not confirm the outcome. | **Check delivery before retrying.** A retry can create a duplicate. |
 
 ```go
 err := bot.Send(ctx, to, youdubot.Text(report), youdubot.WithSplit(0))
@@ -199,7 +203,9 @@ if failure, ok := errors.AsType[*youdubot.DeliveryError](err); ok {
 }
 ```
 
-`Part` is the one-based part that failed. Earlier parts were delivered and later ones were not sent, so resend from that part rather than the whole text. The SDK never resends a message on its own. Accepted does not mean read.
+`Part` identifies the failed part, starting at 1. The server accepted all earlier parts and the SDK skipped the rest. If you confirm that retrying is safe, resume at `Part`. The SDK never retries a send or reply with an unknown outcome.
+
+`ProtocolError.Error()` and JSON encoding omit `ProtocolError.Message` because it may contain private server diagnostics. Other errors can include application data, such as the panic value in `PanicError`.
 
 ### Media
 
@@ -211,15 +217,21 @@ if err != nil {
 return bot.Send(ctx, youdubot.SingleChat(userID), media)
 ```
 
-Files with a known length are streamed. Others are buffered up to the `WithUploadBufferLimit` limit.
+The SDK streams files of known length. For other files, it buffers up to the limit set by `WithUploadBufferLimit`.
+
+To download the first attachment in a message handler, check that the message has one.
 
 ```go
+if len(in.Media) == 0 {
+	return nil
+}
 file, err := bot.Download(ctx, in.Media[0])
 if err != nil {
 	return err
 }
 defer file.Close()
 fmt.Println(file.ContentType, file.Size) // Size is -1 if unknown.
+return nil
 ```
 
 ### Starting and stopping
@@ -231,11 +243,11 @@ fmt.Println(file.ContentType, file.Size) // Size is -1 if unknown.
 | `Wait()` | Blocks until the client has stopped, then returns the reason. |
 | `Close()` | Stops the client and waits for active callbacks. Returns nil after a requested stop. |
 
-The context controls the entire lifetime, and canceling it stops the client. Use that inside a callback, where `Close` and `Wait` would wait for the callback itself. A client can start only once.
+The context passed to `Start` or `Run` controls the client's lifetime. To stop the client from a handler, cancel that context. Calling `Close` or `Wait` inside a handler would make it wait for itself. A client can start only once.
 
-Temporary connection errors are retried. Rejected credentials (`CodeAuthFailed`) stop the client. By default the first authentication is retried indefinitely. Set `WithStartupTimeout` to limit it.
+The client retries temporary connection failures until the context ends. Rejected credentials (`CodeAuthFailed`) stop the client. Set `WithStartupTimeout` to limit how long the first authentication can take, including retries.
 
-For a one-off notification:
+For a one-off notification, start the client and close it after sending.
 
 ```go
 if err := bot.Start(ctx); err != nil {
@@ -245,7 +257,9 @@ defer bot.Close()
 return bot.Send(ctx, to, youdubot.Text("Task complete"))
 ```
 
-`Status()` returns the connection state, the last error, the number of dropped callbacks, and the user IDs of the bot and its owner. `WaitReady(ctx)` waits for a connection. Before startup, sends and transfers return `ErrNotStarted` immediately. After the client stops they return `ErrClosed`.
+`Status()` reports the connection state, the last connection error, the number of dropped callbacks and the user IDs of the bot and its owner. `WaitReady(ctx)` waits for an authenticated connection, even when called before startup.
+
+Before startup or after shutdown, sends and media transfers fail immediately. Use `errors.Is(err, youdubot.ErrNotStarted)` or `errors.Is(err, youdubot.ErrClosed)` to check for these conditions, including when `Send` wraps the cause in a `*DeliveryError`.
 
 ### Session history
 
@@ -260,11 +274,11 @@ for session, err := range bot.IM().AllSessions(ctx) {
 }
 ```
 
-`AllSessions` and `AllMessages` request pages as needed, with no limit on the total. `Sessions` and `Messages` return a single page with its cursor. `im.Message.Content` is the server's string, which may be Base64 or empty.
+`AllSessions` and `AllMessages` fetch pages as needed with no cap on the total number of pages or records. For a single page and its cursor, use `Sessions` (up to 100 sessions) or `Messages` (up to 200 messages). Both default to 50 items per page. `im.Message.Content` preserves the server's string, which may be Base64-encoded or empty.
 
 ### Knowledge base
 
-`in.KB()` reads with the access of the message's sender. It needs the `kb:read` permission. Other group members may lack access to the document. Like the [handbook example](example_knowledge_base_test.go), check for a direct chat inside `OnMessage` before reading or replying.
+`in.KB()` reads documents using the sender's permissions. The bot needs `kb:read`. Other group members may lack access to the document, so check for a direct chat inside `OnMessage` before reading or replying, as in the [handbook example](example_knowledge_base_test.go).
 
 ```go
 bot.OnMessage(func(ctx context.Context, in *youdubot.Incoming) error {
@@ -285,15 +299,19 @@ bot.OnMessage(func(ctx context.Context, in *youdubot.Incoming) error {
 | `ReadDocument`, `ReadVersion` | One document or revision as Markdown |
 | `ReadDocuments` | Up to 200 documents. Check both the returned error and each item's `Err`. |
 
-Outside a callback, use `bot.KB(kb.AsUser(userID))` with a user ID that you have verified. A missing or nonnumeric ID gives `kb.ErrInvalidScope`. Reads never fall back to the bot's own access.
+Outside a callback, use `bot.KB(kb.AsUser(userID))` with a user ID you have verified. The ID must be a positive decimal integer that fits in a `uint64`. With an invalid ID, every read fails with `kb.ErrInvalidScope`. Reads never fall back to the bot's own permissions.
 
-Listings have no total limit. An iterator yields an error once and then stops, so check it before concluding that something is missing. `youdubot.Collect` reads a listing to the end:
+Listing iterators have no cap on the total number of records. An iterator yields an error once and then stops, so check for errors before concluding that a document is missing. Use `youdubot.Collect` to read the entire listing into memory.
 
 ```go
 docs, err := youdubot.Collect(in.KB().Documents(ctx, wikiID))
 ```
 
-Failed queries return a `*QueryError` with the HTTP status and a code such as `CodeAccessDenied` or `CodeRateLimited`. The SDK refreshes an expired access token once and does not retry other failures, including rate limits.
+### Query errors
+
+For IM and knowledge base queries, use `errors.AsType[*youdubot.QueryError](err)` to inspect HTTP errors and V5 business errors, including those from token requests. Check `HTTPStatus` and `Code` for details. Validation failures, network errors and invalid responses can return other error types.
+
+The SDK limits each V5 response body to 32 MiB. A larger response triggers `ErrInvalidQueryResponse`. If the server reports `CodeAccessTokenInvalid`, the SDK refreshes the token and retries the query once. It does not retry other failures, including `CodeRateLimited`.
 
 The V5 requests follow [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 2026.12.25 and the [DSH plugin](https://www.npmjs.com/package/@youdu/dsh-youdu-plugin) 2026.12.25. They have been tested only against a local server. Before exposing results to users, verify both an allowed and a denied user on your deployment.
 
@@ -301,19 +319,19 @@ The V5 requests follow [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 202
 
 ## ⚙️ Configuration
 
-`New` takes the server address, Bot ID and Secret. The address may be a bare host name or IP; `https://` and port `7443` are assumed. Everything else is set with options:
+`New` takes the server address, Bot ID and Secret. For a bare host name or IP address, the SDK defaults to HTTPS on port `7443`. Use the following options to configure the client.
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `WithTLSConfig` | System CAs and Youdu CAs | See [TLS](#tls) below. |
 | `WithDevice` | Detected automatically | Device information shown in Youdu as the machine the bot runs on. |
-| `WithLogger` | None | A `*slog.Logger` for connection diagnostics and problems. Without it, only callback errors, callback panics and the missing bot ID warning are logged, to `slog.Default()`. It is called synchronously, so a slow handler delays callbacks and ACKs. |
+| `WithLogger` | None | Sets a `*slog.Logger` for diagnostics. By default, only unhandled callback errors, panics and the warning about a missing bot user ID go to `slog.Default()`. Logging is synchronous, so a slow logger delays callbacks and ACKs. |
 | `WithStartupTimeout` | 0 (disabled) | Total time for the first authentication, including retries. |
 | `WithHeartbeat` | 30s, 15s | Interval between heartbeats, and how long to wait for a response before reconnecting. |
-| `WithAckTimeout` | 5s | Time limit for each message, from the write until the ACK arrives. |
+| `WithAckTimeout` | 5s | Time allowed to write each message and receive its ACK. |
 | `WithMaxConcurrency` | 16 | Maximum number of callbacks running at once. |
 | `WithQueueSize` | 256 | Maximum number of unfinished callbacks. More are dropped and counted in `Status().Dropped`. |
-| `WithMaxFrameSize` | 16 MiB | Maximum size of one WebSocket frame from the server. A larger frame ends the connection. |
+| `WithMaxFrameSize` | 16 MiB | Maximum size of one incoming WebSocket message, including all fragments. A larger message closes the connection. |
 | `WithUploadBufferLimit` | 8 MiB (0 disables the limit) | Maximum size of an upload whose length is unknown. |
 
 `New` rejects invalid values and nil options.
@@ -322,11 +340,11 @@ The V5 requests follow [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 202
 
 ## 📬 Deduplication and reply ordering
 
-The server can deliver a callback more than once, and the SDK passes each one on. Deduplicate by `Message.UID`, or `Message.ID` if that is empty. Skip empty and `"0"` keys, and scope them to the bot and chat. See the [batch example](metadata_test.go).
+The server can deliver the same message more than once. The SDK leaves deduplication to your application. Within each bot and chat, use `Message.UID` as the key. If it is empty or `"0"`, try `Message.ID`. If neither is usable, process the message without recording a key. See the [batch example](metadata_test.go).
 
-Replies to one callback share a request ID, so they are sent one at a time. If a reply times out with its ACK still pending, the client reconnects before reusing the ID. It also reconnects if more than 1,024 replies on one connection are waiting for late ACKs. Other messages in flight then fail with `OutcomeUnknown`.
+Replies to one callback share a request ID and are sent one at a time. After a timeout, the client can reuse the ID on the same connection if the late ACK arrives first. If the ACK is still missing when another reply needs that ID, the client reconnects before sending it.
 
-Error strings omit the server's own diagnostics, which may contain private data. They remain available in `ProtocolError.Message`.
+The client also reconnects if more than 1,024 replies on one connection are waiting for late ACKs. Other sends and replies still waiting for an ACK on that connection can fail with `OutcomeUnknown`.
 
 <a name="tls"></a>
 

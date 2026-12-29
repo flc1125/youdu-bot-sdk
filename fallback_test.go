@@ -32,7 +32,7 @@ func TestReplyFallbackIsPerCall(t *testing.T) {
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
-	// Repeating the option still allows only one direct send, even on another 1202.
+	// Repeating the option still allows only one fallback attempt, even on another 1202.
 	err := in.Reply(h.ctx, youdubot.Text("first"), youdubot.WithFallback(), youdubot.WithFallback())
 	require.ErrorContains(t, err, "fallback failed")
 	first := deliveryFailure(t, err)

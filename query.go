@@ -37,9 +37,9 @@ type QueryError = v5.QueryError
 // before sharing any result.
 func (c *Client) IM() *im.Reader { return im.NewReader(c.v5) }
 
-// KB reads the knowledge base with the access of the given scope, such as
-// [kb.AsUser]. The caller must establish that identity. Inside a message
-// callback use [Incoming.KB], which is bound to the original sender.
+// KB reads the knowledge base using the permissions selected by [kb.AsUser].
+// Verify the user's identity before creating the scope. Inside a message
+// handler, use [Incoming.KB], which is bound to the original sender.
 func (c *Client) KB(scope kb.Scope) *kb.Reader { return kb.NewReader(c.v5, scope) }
 
 // Collect reads a listing to the end. It returns nil and the error if any

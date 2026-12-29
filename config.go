@@ -46,8 +46,9 @@ func WithDevice(d Device) Option {
 	return optionFunc(func(c *config) { c.device = d })
 }
 
-// WithLogger enables diagnostics. Without it, only callback failures and a
-// missing bot user ID are logged, to [slog.Default].
+// WithLogger sets the logger for connection diagnostics, warnings and errors.
+// By default, the client uses [slog.Default] only for unhandled callback
+// failures and the warning about a missing bot user ID.
 //
 // The client calls the logger synchronously, including while it reads from the
 // connection. A slow handler delays callbacks and acknowledgments. A handler
@@ -96,10 +97,10 @@ func WithUploadBufferLimit(n int64) Option {
 	return optionFunc(func(c *config) { c.uploadBufferLimit = n })
 }
 
-// WithMaxFrameSize limits the size in bytes of one WebSocket frame from the server.
-// The limit must be positive and defaults to 16 MiB. A larger frame ends the
-// connection, so a callback that the server delivers again can keep the client
-// reconnecting until the limit is raised.
+// WithMaxFrameSize limits the total size in bytes of one incoming WebSocket
+// message, including all fragments. The limit must be positive and defaults
+// to 16 MiB. A larger message closes the connection. If the server keeps
+// sending it, the client may keep reconnecting until you raise the limit.
 func WithMaxFrameSize(n int64) Option {
 	return optionFunc(func(c *config) { c.maxFrameSize = n })
 }
@@ -157,7 +158,7 @@ func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
 		return config{}, errors.New("youdubot: negative upload buffer limit")
 	}
 	if c.maxFrameSize <= 0 {
-		return config{}, errors.New("youdubot: maximum frame size must be positive")
+		return config{}, errors.New("youdubot: maximum WebSocket message size must be positive")
 	}
 	c.device = c.device.withDefaults()
 	return c, nil

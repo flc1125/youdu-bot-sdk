@@ -14,13 +14,13 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
-// ChatType identifies whether a chat is a single chat or a group chat.
+// ChatType identifies the kind of conversation, such as a direct or group chat.
 type ChatType string
 
 const (
 	// ChatUnknown means the message supplied no usable chat type.
 	ChatUnknown ChatType = ""
-	// ChatSingle identifies a one-to-one chat.
+	// ChatSingle identifies a direct chat.
 	ChatSingle ChatType = "single"
 	// ChatGroup identifies a group chat.
 	ChatGroup ChatType = "group"
@@ -29,13 +29,13 @@ const (
 // Chat identifies a conversation. Use [SingleChat] or [GroupChat] to construct
 // a destination for [Client.Send].
 type Chat struct {
-	// ID is the peer's user ID for a single chat or the session ID for a group chat.
+	// ID is the peer's user ID for a direct chat or the session ID for a group chat.
 	ID string
 	// Type is the kind of conversation.
 	Type ChatType
 }
 
-// SingleChat returns the chat with the user identified by userID.
+// SingleChat returns the direct chat with the user identified by userID.
 func SingleChat(userID string) Chat { return Chat{ID: userID, Type: ChatSingle} }
 
 // GroupChat returns the group chat with the given session ID.

@@ -345,7 +345,9 @@ func sessionCount(ctx context.Context, client *youdubot.Client) (int, error) {
 
 Use `ListSessions` and `ListMessages` for a single page. Both default to 50 results, with limits of 100 sessions and 200 messages. Select a session by its `ID` from the listing. Titles may be missing or duplicated. `SessionPages` and `MessagePages` follow `NextCursor` and `NextBefore` while `HasMore` is true, including across empty pages. Breaking out of the loop stops requests. Stalled cursors yield `ErrInvalidCursor`.
 
-History covers V5 sync messages. `im.Message.Content` preserves the server string, which may be Base64 or empty. `Type` preserves numeric codes including unknown values. Historical messages have no reply context.
+An empty array is a valid page. A missing or `null` array, or a `null` element within it, returns `ErrInvalidQueryResponse` and a zero page. Both iterators report the error once and stop. Previously returned pages remain usable.
+
+History covers V5 sync messages. `im.Message.Content` preserves the server string, which may be Base64 or empty. `Type` preserves numeric codes including zero and unknown values. Historical messages have no reply context.
 
 #### Knowledge base
 
@@ -371,7 +373,29 @@ func changed(ctx context.Context, in *youdubot.Incoming, docID, versionID string
 }
 ```
 
-Use `ListWikis(ctx)`, `ListDocuments(ctx, wikiID)` and `ListVersions(ctx, docID)` to find IDs. Lists follow up to 100 pages of 500 records. Documents use the flat tree format. The [kb types](kb/kb.go) retain raw JSON for deployment-specific metadata. Treat it as private.
+Use `ListWikis(ctx)`, `ListDocuments(ctx, wikiID)` and `ListVersions(ctx, docID)` to retrieve complete lists. They return `nil` on error. The [kb types](kb/kb.go) retain raw JSON for deployment-specific metadata. Treat it as private.
+
+Use `DocumentPages` to search a flat document listing one page at a time. Creating the iterator makes no requests. Each traversal starts on the first page, follows cursors across empty pages and stops when you break or return. If a page fails, the iterator yields `nil` and the error once. Earlier pages stay usable.
+
+This [lookup](example_knowledge_base_test.go) returns as soon as it finds a match. Check the error before treating `found == false` as a completed search.
+
+```go
+func findDocumentTitle(ctx context.Context, reader *youdubot.KnowledgeBase, wikiID, docID string) (string, bool, error) {
+	for page, err := range reader.DocumentPages(ctx, wikiID) {
+		if err != nil {
+			return "", false, err
+		}
+		for _, doc := range page {
+			if doc.ID == docID {
+				return doc.Title, true, nil
+			}
+		}
+	}
+	return "", false, nil
+}
+```
+
+Each knowledge base listing requests 500 records per page. If page 100 still has a next cursor, continuing the iteration reports an error without requesting page 101. A repeated cursor returns `ErrInvalidCursor`. Both the iterator and the complete listing enforce the same 32 MiB limits on each response and on the combined raw records.
 
 `ReadDocuments(ctx, ids)` reads up to 200 documents sequentially in input order. Check both the returned error and each item's `Err`. A document response with `70007` or HTTP 500 plus `70004` leaves that item's content and `Raw` empty and lets the batch continue. Token acquisition and refresh failures always stop the batch, even with those same codes. A batch error returns only the items completed before the failure.
 

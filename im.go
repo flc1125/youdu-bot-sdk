@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -13,6 +14,7 @@ import (
 
 // ListSessions returns one page of sessions visible to the bot. It does not
 // establish whether the current message sender may view these sessions.
+// A null entry invalidates the whole page and returns [ErrInvalidQueryResponse].
 func (c *Client) ListSessions(ctx context.Context, q im.SessionQuery) (im.SessionPage, error) {
 	if q.Limit == 0 {
 		q.Limit = 50
@@ -27,7 +29,7 @@ func (c *Client) ListSessions(ctx context.Context, q im.SessionQuery) (im.Sessio
 	if err := c.query(ctx, "/im/sessions", q, &reply); err != nil {
 		return im.SessionPage{}, err
 	}
-	if reply.HasMore == nil || reply.Sessions == nil {
+	if reply.HasMore == nil || reply.Sessions == nil || slices.Contains(reply.Sessions, nil) {
 		return im.SessionPage{}, ErrInvalidQueryResponse
 	}
 	page := im.SessionPage{HasMore: *reply.HasMore, NextCursor: reply.NextCursor, Sessions: make([]im.Session, 0, len(reply.Sessions))}
@@ -63,6 +65,7 @@ func (c *Client) SessionPages(ctx context.Context, q im.SessionQuery) iter.Seq2[
 
 // ListMessages reads a single page of bot-visible V5 messages for a session.
 // The caller must check the requester's permissions before sharing any history.
+// A null entry invalidates the whole page and returns [ErrInvalidQueryResponse].
 func (c *Client) ListMessages(ctx context.Context, q im.MessageQuery) (im.MessagePage, error) {
 	if strings.TrimSpace(q.SessionID) == "" || !utf8.ValidString(q.SessionID) || q.Before < 0 || q.Limit < 0 || q.Limit > 200 {
 		return im.MessagePage{}, errors.New("youdubot: invalid message query")
@@ -74,7 +77,7 @@ func (c *Client) ListMessages(ctx context.Context, q im.MessageQuery) (im.Messag
 	if err := c.query(ctx, "/im/messages", q, &reply); err != nil {
 		return im.MessagePage{}, err
 	}
-	if reply.HasMore == nil || reply.Messages == nil {
+	if reply.HasMore == nil || reply.Messages == nil || slices.Contains(reply.Messages, nil) {
 		return im.MessagePage{}, ErrInvalidQueryResponse
 	}
 	page := im.MessagePage{HasMore: *reply.HasMore, NextBefore: reply.NextBefore, Messages: make([]im.Message, 0, len(reply.Messages))}

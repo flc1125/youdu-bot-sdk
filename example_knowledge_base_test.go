@@ -59,3 +59,19 @@ func replyWithHandbookTitle(ctx context.Context, in *youdubot.Incoming, docID st
 	_, err = in.Reply(ctx, youdubot.Text(doc.Title))
 	return err
 }
+
+// Search the flat listing until a match is found. A failed page leaves
+// the search incomplete, so propagate its error to the caller.
+func findDocumentTitle(ctx context.Context, reader *youdubot.KnowledgeBase, wikiID, docID string) (string, bool, error) {
+	for page, err := range reader.DocumentPages(ctx, wikiID) {
+		if err != nil {
+			return "", false, err
+		}
+		for _, doc := range page {
+			if doc.ID == docID {
+				return doc.Title, true, nil
+			}
+		}
+	}
+	return "", false, nil
+}

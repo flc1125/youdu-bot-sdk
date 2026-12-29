@@ -12,7 +12,7 @@ import (
 // the backlog reaches the limit.
 type dispatcher struct {
 	ctx   context.Context
-	log   logQueue
+	alert func(slog.Level, string, ...any)
 	slots chan struct{}
 	limit int
 
@@ -22,10 +22,10 @@ type dispatcher struct {
 	workers sync.WaitGroup
 }
 
-func newDispatcher(ctx context.Context, concurrency, limit int, log logQueue) *dispatcher {
+func newDispatcher(ctx context.Context, concurrency, limit int, alert func(slog.Level, string, ...any)) *dispatcher {
 	return &dispatcher{
 		ctx:   ctx,
-		log:   log,
+		alert: alert,
 		slots: make(chan struct{}, concurrency),
 		limit: limit,
 		lanes: make(map[Chat][]func(context.Context)),
@@ -79,7 +79,7 @@ func (d *dispatcher) drain(key Chat) {
 func (d *dispatcher) run(task func(context.Context)) {
 	defer func() {
 		if r := recover(); r != nil {
-			d.log.write(slog.LevelError, "youdubot: handler panicked", "stack", string(debug.Stack()))
+			d.alert(slog.LevelError, "youdubot: callback panicked", "stack", string(debug.Stack()))
 		}
 	}()
 	task(d.ctx)

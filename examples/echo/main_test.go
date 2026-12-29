@@ -141,14 +141,16 @@ func TestServeEchoesDirectAndMentionedMessages(t *testing.T) {
 	}
 	select {
 	case record := <-logs:
-		assert.Equal(t, slog.LevelWarn, record.Level)
-		assert.Equal(t, "reply failed", record.Message)
+		assert.Equal(t, slog.LevelError, record.Level)
+		assert.Equal(t, "youdubot: callback failed", record.Message)
 		attrs := make(map[string]slog.Value)
 		record.Attrs(func(attr slog.Attr) bool {
 			attrs[attr.Key] = attr.Value
 			return true
 		})
-		assert.Equal(t, slog.StringValue("m-1"), attrs["msg_id"])
+		err, ok := attrs["error"].Any().(error)
+		require.True(t, ok)
+		assert.ErrorContains(t, err, "m-1")
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}

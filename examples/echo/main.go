@@ -41,29 +41,23 @@ func run(ctx context.Context, logger *slog.Logger) error {
 }
 
 func serve(ctx context.Context, client *youdubot.Client) error {
-	run, err := client.Start(ctx, youdubot.Handlers{Message: echo})
-	if err != nil {
+	client.OnMessage(echo)
+	if err := client.Start(ctx); err != nil {
 		return fmt.Errorf("waiting for Youdu authentication: %w", err)
 	}
-	slog.InfoContext(ctx, "authenticated with Youdu", "bot_gid", client.Status().BotGID)
-	return run.Wait()
+	slog.InfoContext(ctx, "authenticated with Youdu", "bot_user_id", client.Status().BotUserID)
+	return client.Wait()
 }
 
-func echo(ctx context.Context, in *youdubot.Incoming) {
-	m := in.Message
-	if !in.CanReply() || m.Type == youdubot.MessageRevoke {
-		return
-	}
-	if _, direct := in.DirectPeer(); !direct && !m.Mentioned {
-		return
-	}
+func echo(ctx context.Context, in *youdubot.Incoming) error {
 	reply := youdubot.Text("Got it")
-	if m.Text != "" {
-		reply = youdubot.Text("Got it: " + m.Text)
+	if in.Text != "" {
+		reply = youdubot.Text("Got it: " + in.Text)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, err := in.Reply(ctx, reply); err != nil {
-		slog.WarnContext(ctx, "reply failed", "error", err, "msg_id", m.ID)
+	if err := in.Reply(ctx, reply); err != nil {
+		return fmt.Errorf("reply to message %s: %w", in.ID, err)
 	}
+	return nil
 }

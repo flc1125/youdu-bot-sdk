@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	youdubot "github.com/flc1125/youdu-bot-sdk"
+	"github.com/flc1125/youdu-bot-sdk/kb"
 )
 
 func TestOperationsBeforeStart(t *testing.T) {
@@ -27,21 +28,23 @@ func TestOperationsBeforeStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	to := youdubot.SingleChat("42")
-	result, err := client.Send(ctx, to, youdubot.Text("hello"))
+	err := client.Send(ctx, to, youdubot.Text("hello"))
 	require.ErrorIs(t, err, youdubot.ErrNotStarted)
-	assert.Zero(t, result)
-	parts, err := client.SendTextParts(ctx, to, "ab", 1)
+	requireNotAttempted(t, err)
+	err = client.Send(ctx, to, youdubot.Text("ab"), youdubot.WithSplit(1))
 	require.ErrorIs(t, err, youdubot.ErrNotStarted)
-	assert.Zero(t, parts)
+	requireNotAttempted(t, err)
+	require.ErrorIs(t, client.Wait(), youdubot.ErrNotStarted)
+	require.NoError(t, client.Close())
 	assert.NoError(t, ctx.Err(), "idle operations must not wait for the caller's deadline")
 	assert.Equal(t, youdubot.StateIdle, client.Status().State)
 
-	_, err = client.Send(ctx, youdubot.Chat{}, youdubot.Text("hello"))
+	err = client.Send(ctx, youdubot.Chat{}, youdubot.Text("hello"))
 	assert.ErrorContains(t, err, "chat ID")
-	_, err = client.SendTextParts(ctx, to, "invalid\xff", 1)
+	err = client.Send(ctx, to, youdubot.Text("invalid\xff"), youdubot.WithSplit(1))
 	assert.ErrorContains(t, err, "invalid UTF-8")
 	cancel()
-	_, err = client.Send(ctx, to, youdubot.Text("hello"))
+	err = client.Send(ctx, to, youdubot.Text("hello"))
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
@@ -55,7 +58,7 @@ func TestRunWithoutCallbacks(t *testing.T) {
 		}
 		s.confirmBarrier()
 	}, nil)
-	h := start(t, server, youdubot.Handlers{}, youdubot.WithQueueSize(1))
+	h := start(t, server, handlers{}, youdubot.WithQueueSize(1))
 	h.sendBarrier(t)
 	assert.Zero(t, h.client.Status().Dropped)
 }
@@ -106,36 +109,34 @@ func TestReplyAndSend(t *testing.T) {
 	h := start(t, server, rec.handlers(), youdubot.WithHeartbeat(10*time.Millisecond, time.Second))
 
 	in := receive(t, h.ctx, rec.messages)
-	assert.Equal(t, youdubot.GroupChat("{group}"), in.Message.Chat)
-	assert.Equal(t, "hello", in.Message.Text)
-	assert.True(t, in.Message.Mentioned)
+	assert.Equal(t, youdubot.GroupChat("{group}"), in.Chat)
+	assert.Equal(t, "hello", in.Text)
+	assert.True(t, in.Mentioned)
 	status := h.client.Status()
-	assert.True(t, status.Ready)
-	assert.Equal(t, "71", status.BotGID)
+	assert.Equal(t, youdubot.StateReady, status.State)
+	assert.Equal(t, "71", status.BotUserID)
 
-	_, err := h.client.Send(h.ctx, in.Message.Chat, nil)
+	err := h.client.Send(h.ctx, in.Chat, nil)
 	require.ErrorContains(t, err, "content is nil")
-	_, err = in.Reply(h.ctx, youdubot.Text(" "))
+	err = in.Reply(h.ctx, youdubot.Text(" "))
 	require.ErrorContains(t, err, "text is empty")
 	canceled, cancel := context.WithCancel(h.ctx)
 	cancel()
-	_, err = h.client.Send(canceled, in.Message.Chat, youdubot.Text("Canceled send"))
+	err = h.client.Send(canceled, in.Chat, youdubot.Text("Canceled send"))
 	require.ErrorIs(t, err, context.Canceled)
 
-	_, err = in.Reply(h.ctx, youdubot.Text("Got it"))
+	err = in.Reply(h.ctx, youdubot.Text("Got it"))
 	require.NoError(t, err)
-	_, err = h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("Notification"))
+	err = h.client.Send(h.ctx, in.Chat, youdubot.Text("Notification"))
 	require.NoError(t, err)
-	_, err = h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("Rejected"))
+	err = h.client.Send(h.ctx, in.Chat, youdubot.Text("Rejected"))
 	rejected, ok := errors.AsType[*youdubot.ProtocolError](err)
 	require.True(t, ok, "got %v", err)
 	assert.Equal(t, 403, rejected.Code)
 	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	receive(t, h.ctx, server.pings)
 
-	unsent, err := h.client.Send(h.ctx, youdubot.Chat{ID: "{group}"}, youdubot.Text("Missing type"))
-	assert.Error(t, err)
-	assert.Zero(t, unsent)
+	requireNotAttempted(t, h.client.Send(h.ctx, youdubot.Chat{ID: "{group}"}, youdubot.Text("Missing type")))
 }
 
 func TestRepliesRequireReceivingClient(t *testing.T) {
@@ -160,91 +161,30 @@ func TestRepliesRequireReceivingClient(t *testing.T) {
 		return receive(t, h.ctx, rec.messages)
 	}
 	first, second := receiveFrom("first"), receiveFrom("second")
-	swapped := *second
-	swapped.Message = first.Message
-	cleared := *second
-	cleared.Message = nil
 	encoded, err := json.Marshal(first)
 	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), "secret")
 	var restored youdubot.Incoming
 	require.NoError(t, json.Unmarshal(encoded, &restored))
-	require.NotNil(t, restored.Message)
-	assert.Equal(t, first.Message.Text, restored.Message.Text)
+	assert.Equal(t, first.Text, restored.Text)
 
-	for _, in := range []*youdubot.Incoming{nil, {}, {Message: first.Message}, &swapped, &cleared, &restored} {
+	for _, in := range []*youdubot.Incoming{nil, {}, {Message: first.Message}, &restored} {
 		requireNotReplyable(t, in)
-		_, err := in.KnowledgeBase()
-		require.ErrorIs(t, err, youdubot.ErrUntrustedSender)
+		_, err := in.KB().ReadDocument(t.Context(), "d")
+		require.ErrorIs(t, err, kb.ErrInvalidScope)
 	}
-	_, err = first.Reply(t.Context(), youdubot.Text("first"))
-	require.NoError(t, err)
-	_, err = second.Reply(t.Context(), youdubot.Text("second"))
-	require.NoError(t, err)
+	// Replacing the message does not move a reply to the other client.
+	second.Message = first.Message
+	require.NoError(t, first.Reply(t.Context(), youdubot.Text("first")))
+	require.NoError(t, second.Reply(t.Context(), youdubot.Text("second")))
 }
 
 func requireNotReplyable(t *testing.T, in *youdubot.Incoming) {
 	t.Helper()
-	const content = youdubot.Text("ignored")
-	result, err := in.Reply(t.Context(), content)
-	require.ErrorIs(t, err, youdubot.ErrNotReplyable)
-	assert.Zero(t, result)
-	result, err = in.Reply(t.Context(), content, youdubot.WithFallback())
-	require.ErrorIs(t, err, youdubot.ErrNotReplyable)
-	assert.Zero(t, result)
-	progress, err := in.ReplyTextParts(t.Context(), "ignored", 3)
-	require.ErrorIs(t, err, youdubot.ErrNotReplyable)
-	assert.Zero(t, progress)
-}
-
-func TestDirectPeer(t *testing.T) {
-	t.Parallel()
-	check := func(in *youdubot.Incoming, want string) {
-		t.Helper()
-		peer, ok := in.DirectPeer()
-		assert.Equal(t, want, peer)
-		assert.Equal(t, want != "", ok)
-	}
-	in := replayIncoming(t, `{"chatType":"single","chatId":9007199254740993,"from":{"userId":"9007199254740993"}}`)
-	check(in, "9007199254740993")
-	assert.True(t, in.CanReply())
-	assert.False(t, (*youdubot.Incoming)(nil).CanReply())
-	check(nil, "")
-	check(&youdubot.Incoming{Message: in.Message}, "")
-	swapped := *in
-	copyOfMessage := *in.Message
-	swapped.Message = &copyOfMessage
-	check(&swapped, "")
-	assert.False(t, swapped.CanReply())
-
-	in.Message.Chat.ID = "other"
-	check(in, "")
-	in.Message.Sender.UserID = "other"
-	check(in, "") // Edited fields agree with each other but not the original callback.
-	in.Message.Chat.ID = "9007199254740993"
-	check(in, "")
-	// Editing an originally mismatched sender to match the peer cannot establish identity.
-	in = replayIncoming(t, `{"chatType":"single","chatId":"42","from":{"userId":43}}`)
-	in.Message.Sender.UserID = "42"
-	check(in, "")
-
-	for name, body := range map[string]string{
-		"no route":  `{"from":{"userId":"42"}}`,
-		"no type":   `{"chatId":"42","from":{"userId":"42"}}`,
-		"no id":     `{"chatType":"single","from":{"userId":"42"}}`,
-		"no sender": `{"chatType":"single","chatId":"42"}`,
-		"mismatch":  `{"chatType":"single","chatId":"42","from":{"userId":43}}`,
-		"group":     `{"chatType":"group","chatId":"42","from":{"userId":42}}`,
-		"unknown":   `{"chatType":"channel","chatId":"42","from":{"userId":42}}`,
-		"zero":      `{"chatType":"single","chatId":"0","from":{"userId":0}}`,
-		"padded":    `{"chatType":"single","chatId":" 42 ","from":{"userId":" 42 "}}`,
-		"empty":     `{"chatType":"single","chatId":"","from":{"userId":""}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			peer, ok := replayIncoming(t, body).DirectPeer()
-			assert.Empty(t, peer)
-			assert.False(t, ok)
-		})
+	for _, opts := range [][]youdubot.ReplyOption{nil, {youdubot.WithFallback()}, {youdubot.WithSplit(3)}} {
+		err := in.Reply(t.Context(), youdubot.Text("ignored"), opts...)
+		require.ErrorIs(t, err, youdubot.ErrNotReplyable)
+		requireNotAttempted(t, err)
 	}
 }
 
@@ -259,11 +199,6 @@ func TestIncomingWithoutRequestID(t *testing.T) {
 	h := start(t, server, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
 	requireNotReplyable(t, in)
-	assert.False(t, in.CanReply())
-	// The sender is still known even when the server omitted the reply ID.
-	reader, err := in.KnowledgeBase()
-	require.NoError(t, err)
-	require.NotNil(t, reader)
 	h.sendBarrier(t)
 }
 
@@ -298,9 +233,9 @@ func TestReplyAfterReconnect(t *testing.T) {
 
 	in := receive(t, h.ctx, rec.messages)
 	receive(t, h.ctx, reconnected)
-	_, err := in.Reply(h.ctx, youdubot.Text("Late reply"))
+	err := in.Reply(h.ctx, youdubot.Text("Late reply"))
 	require.NoError(t, err)
-	assert.Equal(t, "71", h.client.Status().BotGID, "a reconnect ACK without gid keeps the previous value")
+	assert.Equal(t, "71", h.client.Status().BotUserID, "a reconnect ACK without gid keeps the previous value")
 }
 
 func TestRepliesToOneMessageAreSerialized(t *testing.T) {
@@ -344,7 +279,7 @@ func TestRepliesToOneMessageAreSerialized(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, text := range []youdubot.Text{"one", "two"} {
 		wg.Go(func() {
-			_, err := in.Reply(h.ctx, text)
+			err := in.Reply(h.ctx, text)
 			assert.NoError(t, err)
 		})
 	}
@@ -381,19 +316,23 @@ func TestIndependentCallbacksShareRequestID(t *testing.T) {
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
 	a, b := receive(t, h.ctx, rec.messages), receive(t, h.ctx, rec.messages)
-	first := make(chan youdubot.DeliveryResult, 1)
-	go func() { r, err := a.Reply(h.ctx, youdubot.Text("a")); assert.NoError(t, err); first <- r }()
+	first := make(chan []youdubot.Receipt, 1)
+	go func() {
+		var receipts []youdubot.Receipt
+		assert.NoError(t, a.Reply(h.ctx, youdubot.Text("a"), youdubot.WithReceipts(&receipts)))
+		first <- receipts
+	}()
 	receive(t, h.ctx, firstRead)
 	ctx, cancel := context.WithTimeout(h.ctx, 80*time.Millisecond)
 	defer cancel()
-	r, err := b.Reply(ctx, youdubot.Text("cancel while waiting"))
+	err := b.Reply(ctx, youdubot.Text("cancel while waiting"))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Equal(t, youdubot.NotAttempted, r.Outcome())
+	requireNotAttempted(t, err)
 	h.sendBarrier(t)
-	assert.Equal(t, "first", receive(t, h.ctx, first).MessageID)
-	last, err := b.Reply(h.ctx, youdubot.Text("b"))
-	require.NoError(t, err)
-	assert.Equal(t, "last", last.MessageID)
+	assert.Equal(t, "first", only(t, receive(t, h.ctx, first)).MessageID)
+	var last []youdubot.Receipt
+	require.NoError(t, b.Reply(h.ctx, youdubot.Text("b"), youdubot.WithReceipts(&last)))
+	assert.Equal(t, "last", only(t, last).MessageID)
 }
 
 func TestWaitingDuplicateReconnectsAfterTimeout(t *testing.T) {
@@ -429,12 +368,12 @@ func TestWaitingDuplicateReconnectsAfterTimeout(t *testing.T) {
 	h := start(t, server, rec.handlers(), youdubot.WithAckTimeout(300*time.Millisecond))
 	a, b := receive(t, h.ctx, rec.messages), receive(t, h.ctx, rec.messages)
 	first := make(chan error, 1)
-	go func() { _, err := a.Reply(h.ctx, youdubot.Text("first")); first <- err }()
+	go func() { err := a.Reply(h.ctx, youdubot.Text("first")); first <- err }()
 	receive(t, h.ctx, firstRead)
-	result, err := b.Reply(h.ctx, youdubot.Text("second"))
-	require.NoError(t, err)
+	var receipts []youdubot.Receipt
+	require.NoError(t, b.Reply(h.ctx, youdubot.Text("second"), youdubot.WithReceipts(&receipts)))
 	require.ErrorIs(t, receive(t, h.ctx, first), youdubot.ErrDeliveryUnknown)
-	assert.Equal(t, "second", result.MessageID)
+	assert.Equal(t, "second", only(t, receipts).MessageID)
 	assert.EqualValues(t, 2, connections.Load())
 }
 
@@ -469,18 +408,18 @@ func TestCanceledReplyDoesNotReusePendingRequestID(t *testing.T) {
 	in := receive(t, h.ctx, rec.messages)
 	firstResult := make(chan error, 1)
 	go func() {
-		_, err := in.Reply(h.ctx, youdubot.Text("First reply"))
+		err := in.Reply(h.ctx, youdubot.Text("First reply"))
 		firstResult <- err
 	}()
 	receive(t, h.ctx, firstReceived)
 	canceled, cancel := context.WithCancel(h.ctx)
 	cancel()
-	_, err := in.Reply(canceled, youdubot.Text("Canceled reply"))
+	err := in.Reply(canceled, youdubot.Text("Canceled reply"))
 	require.ErrorIs(t, err, context.Canceled)
 
 	releaseACK()
 	require.NoError(t, receive(t, h.ctx, firstResult))
-	_, err = h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("Following send"))
+	err = h.client.Send(h.ctx, in.Chat, youdubot.Text("Following send"))
 	require.NoError(t, err)
 }
 
@@ -534,9 +473,7 @@ func TestLateAckReconnect(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			result, err := in.Reply(ctx, youdubot.Text("reply"))
-			assert.Equal(t, youdubot.Unknown, result.Outcome())
-			done <- err
+			done <- in.Reply(ctx, youdubot.Text("reply"))
 		}()
 		f := receive(t, h.ctx, written)
 		require.Equal(t, "respond_msg", f.Cmd)
@@ -548,24 +485,24 @@ func TestLateAckReconnect(t *testing.T) {
 		err := receive(t, h.ctx, done)
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+		assert.Equal(t, youdubot.Unknown, deliveryFailure(t, err).Outcome)
 	}
 	abandon(first, "first")
 	assert.EqualValues(t, 1, connections.Load())
-	pending := make(chan youdubot.DeliveryResult, 1)
+	pending := make(chan error, 1)
 	go func() {
-		result, err := h.client.Send(h.ctx, youdubot.SingleChat("42"), youdubot.Text("in flight"))
-		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
-		assert.ErrorContains(t, err, "too many pending reply ACKs")
-		assert.NotErrorIs(t, err, context.DeadlineExceeded)
-		pending <- result
+		pending <- h.client.Send(h.ctx, youdubot.SingleChat("42"), youdubot.Text("in flight"))
 	}()
 	sent := receive(t, h.ctx, written)
 	require.Equal(t, "send_msg", sent.Cmd)
 	abandon(second, "second")
-	result := receive(t, h.ctx, pending)
-	assert.Equal(t, sent.Headers.ReqID, result.RequestID)
-	assert.Equal(t, youdubot.Unknown, result.Outcome())
-	assert.Nil(t, result.AckCode)
+	err := receive(t, h.ctx, pending)
+	assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+	assert.ErrorContains(t, err, "too many pending reply ACKs")
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	failure := deliveryFailure(t, err)
+	assert.Equal(t, sent.Headers.ReqID, failure.RequestID)
+	assert.Equal(t, youdubot.Unknown, failure.Outcome)
 	h.sendBarrier(t)
 	assert.EqualValues(t, 2, connections.Load())
 }
@@ -594,12 +531,12 @@ func TestTimedOutReplyKeepsConnection(t *testing.T) {
 	h := start(t, server, rec.handlers(), youdubot.WithAckTimeout(200*time.Millisecond))
 
 	in := receive(t, h.ctx, rec.messages)
-	_, err := in.Reply(h.ctx, youdubot.Text("Times out"))
+	err := in.Reply(h.ctx, youdubot.Text("Times out"))
 	assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
-	_, err = h.client.Send(h.ctx, in.Message.Chat, youdubot.Text("Uses the current connection"))
+	err = h.client.Send(h.ctx, in.Chat, youdubot.Text("Uses the current connection"))
 	require.NoError(t, err)
-	_, err = in.Reply(h.ctx, youdubot.Text("Succeeds"))
+	err = in.Reply(h.ctx, youdubot.Text("Succeeds"))
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, connections.Load())
 }
@@ -637,10 +574,10 @@ func TestReplyReconnectsBeforeReusingUnacknowledgedRequestID(t *testing.T) {
 	h := start(t, server, rec.handlers(), youdubot.WithAckTimeout(300*time.Millisecond))
 
 	in := receive(t, h.ctx, rec.messages)
-	_, err := in.Reply(h.ctx, youdubot.Text("ACK is lost"))
+	err := in.Reply(h.ctx, youdubot.Text("ACK is lost"))
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	assert.EqualValues(t, 1, connections.Load())
-	_, err = in.Reply(h.ctx, youdubot.Text("Succeeds"))
+	err = in.Reply(h.ctx, youdubot.Text("Succeeds"))
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, connections.Load())
 }
@@ -676,15 +613,15 @@ func TestTokenInvalidFallsBackToSubscribe(t *testing.T) {
 			t.Error("unexpected connection")
 		}
 	}, nil)
-	h := start(t, server, youdubot.Handlers{})
+	h := start(t, server, handlers{})
 
 	chat := youdubot.SingleChat("42")
-	_, err := h.client.Send(h.ctx, chat, youdubot.Text("First"))
+	err := h.client.Send(h.ctx, chat, youdubot.Text("First"))
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
-	_, err = h.client.Send(h.ctx, chat, youdubot.Text("Second"))
+	err = h.client.Send(h.ctx, chat, youdubot.Text("Second"))
 	require.NoError(t, err, "Send should wait for the reconnect")
 	assert.EqualValues(t, 3, connections.Load())
-	assert.Equal(t, "71", h.client.Status().BotGID)
+	assert.Equal(t, "71", h.client.Status().BotUserID)
 }
 
 func TestTokenInvalidDuringSessionForcesSubscribe(t *testing.T) {
@@ -718,16 +655,16 @@ func TestTokenInvalidDuringSessionForcesSubscribe(t *testing.T) {
 			t.Error("unexpected connection")
 		}
 	}, nil)
-	h := start(t, server, youdubot.Handlers{})
+	h := start(t, server, handlers{})
 
 	chat := youdubot.SingleChat("42")
-	_, err := h.client.Send(h.ctx, chat, youdubot.Text("First"))
+	err := h.client.Send(h.ctx, chat, youdubot.Text("First"))
 	var rejected *youdubot.ProtocolError
 	require.ErrorAs(t, err, &rejected)
 	assert.Equal(t, youdubot.CodeTokenInvalid, rejected.Code)
 	assert.Equal(t, "send_msg", rejected.Command)
 	receive(t, h.ctx, reauthenticating)
-	_, err = h.client.Send(h.ctx, chat, youdubot.Text("Second"))
+	err = h.client.Send(h.ctx, chat, youdubot.Text("Second"))
 	require.NoError(t, err)
 }
 
@@ -760,16 +697,16 @@ func TestAuthenticationRetriesInvalidACKs(t *testing.T) {
 		}
 		return 0
 	})
-	h := run(t, client, youdubot.Handlers{})
+	h := run(t, client, handlers{})
 
 	for _, want := range []string{"subscribe ACK has no token", "decode subscribe ACK", "await subscribe ACK"} {
 		status := receive(t, h.ctx, failures)
-		assert.False(t, status.Ready)
-		assert.Empty(t, status.BotGID)
+		assert.NotEqual(t, youdubot.StateReady, status.State)
+		assert.Empty(t, status.BotUserID)
 		assert.ErrorContains(t, status.LastError, want)
 	}
 	require.NoError(t, client.WaitReady(h.ctx))
-	assert.Equal(t, youdubot.Status{State: youdubot.StateReady, Ready: true, BotGID: "72"}, client.Status())
+	assert.Equal(t, youdubot.Status{State: youdubot.StateReady, BotUserID: "72"}, client.Status())
 }
 
 func TestUnregisteredCallbacksDoNotFillStartupQueue(t *testing.T) {
@@ -784,10 +721,10 @@ func TestUnregisteredCallbacksDoNotFillStartupQueue(t *testing.T) {
 		s.drain()
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, youdubot.Handlers{Message: rec.handlers().Message}, youdubot.WithQueueSize(1))
+	h := start(t, server, handlers{Message: rec.handlers().Message}, youdubot.WithQueueSize(1))
 	require.NoError(t, h.client.WaitReady(h.ctx))
 	require.Zero(t, h.client.Status().Dropped)
-	assert.Equal(t, "hello", receive(t, h.ctx, rec.messages).Message.Text)
+	assert.Equal(t, "hello", receive(t, h.ctx, rec.messages).Text)
 }
 
 func TestAuthenticationBuffersCallbacksUpToQueueLimit(t *testing.T) {
@@ -812,9 +749,9 @@ func TestAuthenticationBuffersCallbacksUpToQueueLimit(t *testing.T) {
 	h := start(t, server, rec.handlers(), youdubot.WithQueueSize(1))
 
 	in := receive(t, h.ctx, rec.messages)
-	assert.True(t, in.Message.Mentioned)
+	assert.True(t, in.Mentioned)
 	assert.EqualValues(t, 1, h.client.Status().Dropped)
-	_, err := in.Reply(h.ctx, youdubot.Text("Got it"))
+	err := in.Reply(h.ctx, youdubot.Text("Got it"))
 	require.NoError(t, err)
 }
 
@@ -826,7 +763,7 @@ func TestAuthRejectionStopsRun(t *testing.T) {
 			s.ack(auth, youdubot.CodeAuthFailed, nil)
 		}
 	}, nil)
-	h := start(t, server, youdubot.Handlers{})
+	h := start(t, server, handlers{})
 
 	runErr := receive(t, h.ctx, h.result)
 	rejected, ok := errors.AsType[*youdubot.ProtocolError](runErr)
@@ -836,10 +773,10 @@ func TestAuthRejectionStopsRun(t *testing.T) {
 	err := h.client.WaitReady(h.ctx)
 	assert.ErrorIs(t, err, youdubot.ErrClosed)
 	assert.ErrorAs(t, err, &rejected)
-	result, err := h.client.Send(h.ctx, youdubot.SingleChat("1"), youdubot.Text("x"))
+	err = h.client.Send(h.ctx, youdubot.SingleChat("1"), youdubot.Text("x"))
 	assert.ErrorIs(t, err, youdubot.ErrClosed)
-	assert.Zero(t, result)
-	assert.ErrorIs(t, h.client.Run(h.ctx, youdubot.Handlers{}), youdubot.ErrAlreadyStarted)
+	requireNotAttempted(t, err)
+	assert.ErrorIs(t, h.client.Run(h.ctx), youdubot.ErrAlreadyStarted)
 }
 
 func TestMalformedFramesAreSkipped(t *testing.T) {
@@ -858,10 +795,10 @@ func TestMalformedFramesAreSkipped(t *testing.T) {
 		}
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, youdubot.Handlers{Message: rec.handlers().Message})
+	h := start(t, server, handlers{Message: rec.handlers().Message})
 
 	in := receive(t, h.ctx, rec.messages)
-	assert.Equal(t, "hello", in.Message.Text)
+	assert.Equal(t, "hello", in.Text)
 	assert.EqualValues(t, 1, connections.Load())
 }
 
@@ -887,14 +824,14 @@ func TestFullQueueDropsWithoutBlockingACKs(t *testing.T) {
 		case <-release:
 		case <-ctx.Done():
 		}
-		handled <- in.Message.Text
+		handled <- in.Text
 	}
-	h := start(t, server, youdubot.Handlers{
+	h := start(t, server, handlers{
 		Message: handleMessage,
-		Event:   func(context.Context, *youdubot.Event) { t.Error("received event after queue overflow") },
+		Event:   func(context.Context, *youdubot.SessionEvent) { t.Error("received event after queue overflow") },
 	}, youdubot.WithQueueSize(1))
 
-	_, err := h.client.Send(h.ctx, youdubot.SingleChat("42"), youdubot.Text("ACKs are not blocked by the backlog"))
+	err := h.client.Send(h.ctx, youdubot.SingleChat("42"), youdubot.Text("ACKs are not blocked by the backlog"))
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, h.client.Status().Dropped)
 	close(release)
@@ -916,9 +853,9 @@ func TestHandlersOrderMessagesAndEvents(t *testing.T) {
 		s.drain()
 	}, nil)
 	order := make(chan string, 3)
-	h := start(t, server, youdubot.Handlers{
-		Message: func(_ context.Context, in *youdubot.Incoming) { order <- in.Message.Text },
-		Event:   func(_ context.Context, e *youdubot.Event) { order <- e.Title },
+	h := start(t, server, handlers{
+		Message: func(_ context.Context, in *youdubot.Incoming) { order <- in.Text },
+		Event:   func(_ context.Context, e *youdubot.SessionEvent) { order <- e.Title },
 	})
 	for _, want := range []string{"hello", "renamed", "after"} {
 		assert.Equal(t, want, receive(t, h.ctx, order))
@@ -941,7 +878,7 @@ func TestEventOnlyHandler(t *testing.T) {
 		}
 	}, nil)
 	rec := newRecorder()
-	h := start(t, server, youdubot.Handlers{Event: rec.handlers().Event})
+	h := start(t, server, handlers{Event: rec.handlers().Event})
 
 	e := receive(t, h.ctx, rec.events)
 	assert.Equal(t, youdubot.EventSessionCreate, e.Type)
@@ -987,18 +924,19 @@ func TestUploadSendAndDownload(t *testing.T) {
 				http.Error(w, "no such media", http.StatusNotFound)
 				return
 			}
+			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Content-Length", strconv.Itoa(len(content)))
 			_, _ = w.Write(content)
 		}
 	})
-	h := start(t, server, youdubot.Handlers{})
+	h := start(t, server, handlers{})
 
 	media, err := h.client.Upload(h.ctx, youdubot.MediaImage, "chart.png", bytes.NewReader(content))
 	require.NoError(t, err)
 	assert.Equal(t, youdubot.Media{
 		Kind: youdubot.MediaImage, ID: "img-1", Name: "chart.png", Size: int64(len(content)), ContentType: "image/png",
 	}, media)
-	_, err = h.client.Send(h.ctx, youdubot.SingleChat("42"), media)
+	err = h.client.Send(h.ctx, youdubot.SingleChat("42"), media)
 	require.NoError(t, err)
 
 	body, err := h.client.Download(h.ctx, media)
@@ -1007,6 +945,8 @@ func TestUploadSendAndDownload(t *testing.T) {
 	require.NoError(t, body.Close())
 	require.NoError(t, err)
 	assert.Equal(t, content, data)
+	assert.Equal(t, int64(len(content)), body.Size)
+	assert.Equal(t, "image/png", body.ContentType)
 
 	_, err = h.client.Download(h.ctx, youdubot.Media{Kind: youdubot.MediaImage, ID: "missing"})
 	assert.ErrorContains(t, err, "404")
@@ -1024,7 +964,7 @@ func TestUploadChecksCancellationBeforeAndBetweenReads(t *testing.T) {
 			s.drain()
 		}
 	}, nil)
-	h := start(t, server, youdubot.Handlers{})
+	h := start(t, server, handlers{})
 	require.NoError(t, h.client.WaitReady(h.ctx))
 
 	t.Run("before reading", func(t *testing.T) {
@@ -1064,7 +1004,7 @@ func TestUploadWaitsForAuthenticationBeforeReading(t *testing.T) {
 			s.ack(auth, youdubot.CodeAuthFailed, nil)
 		}
 	}, nil)
-	h := start(t, server, youdubot.Handlers{})
+	h := start(t, server, handlers{})
 	reader := uploadReaderFunc(func([]byte) (int, error) {
 		t.Error("read from an upload before authentication")
 		return 0, io.EOF
@@ -1085,7 +1025,7 @@ func TestShortSessionsKeepBackingOff(t *testing.T) {
 		attempts <- attempt
 		return time.Millisecond
 	})
-	h := run(t, client, youdubot.Handlers{})
+	h := run(t, client, handlers{})
 
 	for want := range 3 {
 		assert.Equal(t, want, receive(t, h.ctx, attempts), "a connection that drops right after authentication must not reset the backoff")

@@ -25,8 +25,8 @@ const (
 	EventSessionDestroy EventType = "session_destroy"
 )
 
-// Event is a session event delivered to [Handlers.Event].
-type Event struct {
+// SessionEvent is a session change delivered to [Client.OnSession].
+type SessionEvent struct {
 	// Type identifies the kind of event.
 	Type EventType
 	// Chat identifies the affected conversation.
@@ -42,7 +42,7 @@ type Event struct {
 	Raw json.RawMessage `json:"-"`
 }
 
-func parseEvent(f wire.Frame) (*Event, error) {
+func parseEvent(f wire.Frame) (*SessionEvent, error) {
 	var body *wire.Event
 	if err := json.Unmarshal(f.Body, &body); err != nil {
 		return nil, fmt.Errorf("youdubot: decode event callback: %w", err)
@@ -50,7 +50,7 @@ func parseEvent(f wire.Frame) (*Event, error) {
 	if body == nil {
 		return nil, errors.New("youdubot: null event callback")
 	}
-	e := &Event{
+	e := &SessionEvent{
 		Version: int64(body.Version),
 		Time:    fromMillis(cmp.Or(body.CreateTime, body.CreateTimeSnake)),
 		Type:    normalizeEventType(cmp.Or(body.EventType, body.EventTypeSnake)),
@@ -58,14 +58,7 @@ func parseEvent(f wire.Frame) (*Event, error) {
 		Raw:     f.Body,
 	}
 	if data := body.Data; data != nil {
-		switch strings.ToLower(data.Type) {
-		case "group":
-			e.Chat.Type = ChatGroup
-		case "single", "direct":
-			e.Chat.Type = ChatSingle
-		default:
-			e.Chat.Type = ChatType(data.Type)
-		}
+		e.Chat.Type = normalizeChatType(data.Type)
 		e.Title = data.Title
 		if old := cmp.Or(data.OldSession, data.OldSessionSnake); e.Title == "" && old != nil {
 			e.Title = old.Title
@@ -75,28 +68,30 @@ func parseEvent(f wire.Frame) (*Event, error) {
 }
 
 // Keep legacy ordering separate from the event's reported chat type.
-func (e *Event) dispatchKey() Chat {
+func (e *SessionEvent) dispatchKey() Chat {
 	if e.Chat.Type == ChatUnknown {
 		return SingleChat(e.Chat.ID)
 	}
 	return e.Chat
 }
 
-// normalizeEventType rewrites spellings such as sessionUpdated and session-update as session_update.
+// normalizeEventType rewrites spellings such as sessionUpdated, session-update
+// and SESSION_UPDATE as session_update.
 func normalizeEventType(s string) EventType {
 	var b strings.Builder
-	for i, r := range strings.TrimSpace(s) {
-		switch {
-		case r == '-' || unicode.IsSpace(r):
-			b.WriteByte('_')
-		case unicode.IsUpper(r):
-			if i > 0 {
-				b.WriteByte('_')
-			}
-			b.WriteRune(unicode.ToLower(r))
-		default:
-			b.WriteRune(r)
+	var prev rune
+	for _, r := range strings.TrimSpace(s) {
+		if r == '-' || unicode.IsSpace(r) {
+			r = '_'
 		}
+		wordStart := unicode.IsUpper(r) && (unicode.IsLower(prev) || unicode.IsDigit(prev))
+		if wordStart {
+			b.WriteByte('_')
+		}
+		if r != '_' || prev != '_' {
+			b.WriteRune(unicode.ToLower(r))
+		}
+		prev = r
 	}
 	t := EventType(b.String())
 	switch t {

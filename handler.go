@@ -1,16 +1,127 @@
 package youdubot
 
-import "context"
+import (
+	"context"
+	"errors"
+	"log/slog"
 
-// Handlers selects the callbacks delivered by [Client.Run] or [Client.Start].
-// Each function is optional. Use Handlers{} for a send-only client.
+	"github.com/flc1125/youdu-bot-sdk/internal/wire"
+)
+
+// handlers is fixed once the client starts, so workers read it without locking.
+type handlers struct {
+	message, ambient func(context.Context, *Incoming) error
+	revoke           func(context.Context, *Revocation) error
+	session          func(context.Context, *SessionEvent) error
+	failure          func(context.Context, error)
+}
+
+// OnMessage handles messages addressed to the bot: direct messages, and group
+// messages that mention it. All others go to [Client.OnAmbient], including
+// messages that only mention everyone.
 //
-// Messages and events from the same chat run in arrival order. Different
-// chats can run concurrently. The client recovers and logs callback panics
-// and cancels the callback context during shutdown.
-type Handlers struct {
-	// Message receives a message bound to the client that received it.
-	Message func(context.Context, *Incoming)
-	// Event receives session changes.
-	Event func(context.Context, *Event)
+// Register each callback at most once, before the client starts. Registering a
+// nil function, a second one, or one after startup panics. Callbacks without a
+// function are ignored.
+//
+// Callbacks of all kinds from one chat run one at a time in arrival order.
+// Different chats can run concurrently. The context is canceled at shutdown.
+// A returned error goes to [Client.OnError] and is never retried. A panic is
+// recovered and logged.
+func (c *Client) OnMessage(fn func(context.Context, *Incoming) error) {
+	register(c, "OnMessage", &c.handlers.message, fn)
+}
+
+// OnAmbient handles the messages that are not addressed to the bot. This
+// includes messages whose chat type or direct sender cannot be verified. If the
+// server supplies no user ID for the bot, it also includes group mentions.
+func (c *Client) OnAmbient(fn func(context.Context, *Incoming) error) {
+	register(c, "OnAmbient", &c.handlers.ambient, fn)
+}
+
+// OnRevoke handles notices that a message was revoked.
+func (c *Client) OnRevoke(fn func(context.Context, *Revocation) error) {
+	register(c, "OnRevoke", &c.handlers.revoke, fn)
+}
+
+// OnSession handles session changes, such as the bot joining a group.
+func (c *Client) OnSession(fn func(context.Context, *SessionEvent) error) {
+	register(c, "OnSession", &c.handlers.session, fn)
+}
+
+// OnError replaces the logging of errors returned by the other callbacks.
+// It runs before the next callback from the same chat. Without it, errors go
+// to the [WithLogger] logger, or to [slog.Default] if there is none.
+// Cancellation caused by shutdown is not reported.
+func (c *Client) OnError(fn func(context.Context, error)) {
+	register(c, "OnError", &c.handlers.failure, fn)
+}
+
+func register[T any](c *Client, name string, dst *T, fn T) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case nilArgument(fn):
+		panic("youdubot: " + name + " function is nil")
+	case c.started:
+		panic("youdubot: " + name + " called after the client started")
+	case !nilArgument(*dst):
+		panic("youdubot: " + name + " called more than once")
+	}
+	*dst = fn
+}
+
+// wants reports whether a callback of this kind could reach any function.
+func (h *handlers) wants(cmd string) bool {
+	switch cmd {
+	case wire.CmdMessage:
+		return h.message != nil || h.ambient != nil || h.revoke != nil
+	case wire.CmdEvent:
+		return h.session != nil
+	default:
+		return true
+	}
+}
+
+func (c *Client) dispatchMessage(d *dispatcher, key Chat, reqID string, m *Message) {
+	if m.Type == messageRevoke {
+		r := &Revocation{ID: m.ID, UID: m.UID, Chat: m.Chat, Sender: m.Sender, Time: m.Time, Raw: m.Raw}
+		submit(c, d, key, wire.CmdMessage, c.handlers.revoke, r)
+		return
+	}
+	in := &Incoming{Message: *m, client: c, reqID: reqID, senderID: m.Sender.UserID, replying: make(chan struct{}, 1)}
+	// A direct send needs a chat that the server identified explicitly.
+	if m.Chat.validate() == nil && (m.Chat.Type == ChatGroup || m.Chat.ID == in.senderID) {
+		in.route = m.Chat
+	}
+	fn := c.handlers.ambient
+	if m.Mentioned || in.route.Type == ChatSingle {
+		fn = c.handlers.message
+	}
+	submit(c, d, key, wire.CmdMessage, fn, in)
+}
+
+func submit[T any](c *Client, d *dispatcher, key Chat, cmd string, fn func(context.Context, *T) error, arg *T) {
+	if fn == nil {
+		return
+	}
+	accepted := d.submit(key, func(ctx context.Context) {
+		if err := fn(ctx, arg); err != nil {
+			c.reportError(ctx, err)
+		}
+	})
+	if !accepted {
+		c.dropped(cmd)
+	}
+}
+
+func (c *Client) reportError(ctx context.Context, err error) {
+	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		return
+	}
+	if c.handlers.failure != nil {
+		c.handlers.failure(ctx, err)
+		return
+	}
+	c.alert(slog.LevelError, "youdubot: callback failed", "error", err)
 }

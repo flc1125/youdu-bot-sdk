@@ -39,13 +39,13 @@ func TestMalformedCallbackLog(t *testing.T) {
 	t.Parallel()
 	logs := make(diagnosticWriter, 4)
 	server := newFakeServer(t, func(s fakeSocket) {
-		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("bad", `{"msgId":{"detail":"private-marker"}}`) && s.raw(`{"cmd":"event_callback","body":null}`) && s.raw("invalid-json") {
+		if _, ok := s.accept(map[string]any{"token": "session", "gid": 71}); ok && s.message("bad", `{"msgId":{"detail":"private-marker"}}`) && s.raw(`{"cmd":"event_callback","body":null}`) && s.raw("invalid-json") {
 			s.drain()
 		}
 	}, nil)
-	handlers := youdubot.Handlers{
+	handlers := handlers{
 		Message: func(context.Context, *youdubot.Incoming) { t.Error("unexpected message") },
-		Event:   func(context.Context, *youdubot.Event) { t.Error("unexpected event") },
+		Event:   func(context.Context, *youdubot.SessionEvent) { t.Error("unexpected event") },
 	}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	h := start(t, server, handlers, youdubot.WithLogger(logger))
@@ -76,18 +76,18 @@ func TestSlowLoggerDoesNotBlockACKs(t *testing.T) {
 		youdubot.WithQueueSize(1), youdubot.WithAckTimeout(time.Second), youdubot.WithHeartbeat(50*time.Millisecond, 2*time.Second))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	run, err := c.Start(ctx, youdubot.Handlers{Message: func(ctx context.Context, _ *youdubot.Incoming) { <-ctx.Done() }})
-	require.NoError(t, err)
-	defer run.Close()
+	handlers{Message: func(ctx context.Context, _ *youdubot.Incoming) { <-ctx.Done() }}.register(c)
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	require.NoError(t, c.Start(runCtx))
+	defer func() { _ = c.Close() }()
 	defer close(p.release)
 	receive(t, ctx, p.entered)
-	result, err := c.Send(ctx, youdubot.SingleChat("42"), youdubot.Text("independent"))
-	require.NoError(t, err)
-	assert.Equal(t, youdubot.Accepted, result.Outcome())
+	require.NoError(t, c.Send(ctx, youdubot.SingleChat("42"), youdubot.Text("independent")))
 	assert.EqualValues(t, 99, c.Status().Dropped)
 	receive(t, ctx, server.pings)
-	run.Stop()
+	stop()
 	stopped := make(chan error, 1)
-	go func() { stopped <- run.Wait() }()
+	go func() { stopped <- c.Wait() }()
 	require.ErrorIs(t, receive(t, ctx, stopped), context.Canceled)
 }

@@ -48,13 +48,13 @@ func TestLiveIMRead(t *testing.T) {
 	client, allow := liveReadClient(t, "YOUDU_TEST_IM")
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	page, err := client.ListSessions(ctx, im.SessionQuery{Limit: 1})
+	page, err := client.IM().Sessions(ctx, im.SessionQuery{Limit: 1})
 	if !allow {
 		expectDenied(t, err)
 		return
 	}
 	require.NoError(t, err)
-	messages, err := client.ListMessages(ctx, im.MessageQuery{SessionID: liveValue(t, "YOUDU_TEST_SESSION_ID"), Limit: 1})
+	messages, err := client.IM().Messages(ctx, im.MessageQuery{SessionID: liveValue(t, "YOUDU_TEST_SESSION_ID"), Limit: 1})
 	require.NoError(t, err)
 	t.Logf("sessions=%d messages=%d", len(page.Sessions), len(messages.Messages))
 }
@@ -68,17 +68,18 @@ func TestLiveKBRead(t *testing.T) {
 	incoming := make(chan *youdubot.Incoming, 1)
 	done := make(chan struct{})
 	var runErr error
+	client.OnMessage(func(_ context.Context, in *youdubot.Incoming) error {
+		if in.Chat == youdubot.SingleChat(sender) && in.Text == "/sdk-kb-read-test" {
+			select {
+			case incoming <- in:
+			default:
+			}
+		}
+		return nil
+	})
 	go func() {
 		defer close(done)
-		runErr = client.Run(ctx, youdubot.Handlers{Message: func(_ context.Context, in *youdubot.Incoming) {
-			peer, direct := in.DirectPeer()
-			if direct && peer == sender && in.Message.Text == "/sdk-kb-read-test" {
-				select {
-				case incoming <- in:
-				default:
-				}
-			}
-		}})
+		runErr = client.Run(ctx)
 	}()
 	defer func() { cancel(); <-done }()
 	require.NoError(t, client.WaitReady(ctx))
@@ -91,8 +92,7 @@ func TestLiveKBRead(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no test callback received")
 	}
-	reader, err := in.KnowledgeBase()
-	require.NoError(t, err)
+	reader := in.KB()
 	doc, err := reader.ReadDocument(ctx, docID)
 	if !allow {
 		expectDenied(t, err)
@@ -100,11 +100,11 @@ func TestLiveKBRead(t *testing.T) {
 		return
 	}
 	require.NoError(t, err)
-	wikis, err := reader.ListWikis(ctx)
+	wikis, err := youdubot.Collect(reader.Wikis(ctx))
 	require.NoError(t, err)
-	docs, err := reader.ListDocuments(ctx, liveValue(t, "YOUDU_TEST_WIKI_ID"))
+	docs, err := youdubot.Collect(reader.Documents(ctx, liveValue(t, "YOUDU_TEST_WIKI_ID")))
 	require.NoError(t, err)
-	versions, err := reader.ListVersions(ctx, docID)
+	versions, err := youdubot.Collect(reader.Versions(ctx, docID))
 	require.NoError(t, err)
 	previous, err := reader.ReadVersion(ctx, docID, liveValue(t, "YOUDU_TEST_VERSION_ID"))
 	require.NoError(t, err)

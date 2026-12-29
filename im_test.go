@@ -2,7 +2,6 @@ package youdubot_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -37,8 +36,8 @@ func TestNullIMRecords(t *testing.T) {
 				}
 				queryReply(t, w, 200, 0, body)
 			})
-			sessions, sessionErr := client.ListSessions(t.Context(), im.SessionQuery{})
-			messages, messageErr := client.ListMessages(t.Context(), im.MessageQuery{SessionID: "g"})
+			sessions, sessionErr := client.IM().Sessions(t.Context(), im.SessionQuery{})
+			messages, messageErr := client.IM().Messages(t.Context(), im.MessageQuery{SessionID: "g"})
 			if tc.records == "[]" {
 				require.NoError(t, sessionErr)
 				require.NoError(t, messageErr)
@@ -70,34 +69,25 @@ func TestNullIMRecords(t *testing.T) {
 			}
 			queryReply(t, w, 200, 0, replies[i])
 		})
-		var sessionPages, messagePages int
-		for page, err := range client.SessionPages(t.Context(), im.SessionQuery{}) {
-			sessionPages++
-			if sessionPages == 1 {
-				require.NoError(t, err)
-				assert.Equal(t, []im.Session{{}, {ID: "9007199254740993"}}, page.Sessions)
-				continue
+		var sessions []im.Session
+		var err error
+		for s, readErr := range client.IM().AllSessions(t.Context()) {
+			if err = readErr; err == nil {
+				sessions = append(sessions, s)
 			}
-			require.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
-			assert.Zero(t, page)
 		}
-		assert.Equal(t, 2, sessionPages)
+		require.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
+		// The records before the null entry are discarded with their page.
+		assert.Equal(t, []im.Session{{}, {ID: "9007199254740993"}}, sessions)
 		require.EqualValues(t, 2, calls.Load())
-		for page, err := range client.MessagePages(t.Context(), im.MessageQuery{SessionID: "g"}) {
-			messagePages++
-			switch messagePages {
-			case 1:
-				require.NoError(t, err)
-				assert.Empty(t, page.Messages)
-			case 2:
-				require.NoError(t, err)
-				assert.Equal(t, []im.Message{{}}, page.Messages)
-			default:
-				require.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
-				assert.Zero(t, page)
+		var messages []im.Message
+		for m, readErr := range client.IM().AllMessages(t.Context(), "g") {
+			if err = readErr; err == nil {
+				messages = append(messages, m)
 			}
 		}
-		assert.Equal(t, 3, messagePages)
+		require.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
+		assert.Equal(t, []im.Message{{}}, messages)
 		assert.EqualValues(t, 5, calls.Load())
 	})
 }
@@ -122,30 +112,27 @@ func TestListSessions(t *testing.T) {
 			t.Error("unexpected page")
 		}
 	})
-	var sessions []im.Session
-	for page, err := range client.SessionPages(t.Context(), im.SessionQuery{}) {
-		require.NoError(t, err)
-		sessions = append(sessions, page.Sessions...)
-	}
+	sessions, err := youdubot.Collect(client.IM().AllSessions(t.Context()))
+	require.NoError(t, err)
 	require.Len(t, sessions, 4)
 	assert.EqualValues(t, 2, calls.Load())
 	assert.Equal(t, "u1", sessions[0].ID)
 	assert.Equal(t, "single", sessions[0].Type)
-	assert.Equal(t, "9007199254740993", sessions[0].PeerGID)
+	assert.Equal(t, "9007199254740993", sessions[0].PeerUserID)
 	assert.Equal(t, int64(1700000000123), sessions[0].LastActiveTime.UnixMilli())
 	assert.Equal(t, sessions[0].Title, sessions[1].Title)
-	assert.NotEqual(t, sessions[0].PeerGID, sessions[1].PeerGID)
+	assert.NotEqual(t, sessions[0].PeerUserID, sessions[1].PeerUserID)
 	assert.Equal(t, "group", sessions[2].Type)
 	assert.True(t, sessions[2].External)
 	assert.Equal(t, 4, sessions[2].MemberCount)
 	assert.Equal(t, "channel", sessions[3].Type)
 	assert.True(t, sessions[3].LastActiveTime.IsZero())
 
-	_, err := client.ListSessions(t.Context(), im.SessionQuery{Limit: 101})
+	_, err = client.IM().Sessions(t.Context(), im.SessionQuery{Limit: 101})
 	require.Error(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = client.ListSessions(ctx, im.SessionQuery{})
+	_, err = client.IM().Sessions(ctx, im.SessionQuery{})
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -173,7 +160,7 @@ func TestQueryAuthorization(t *testing.T) {
 	})
 	client := newClient(t, server)
 	for range 2 {
-		page, err := client.ListSessions(t.Context(), im.SessionQuery{Limit: 1})
+		page, err := client.IM().Sessions(t.Context(), im.SessionQuery{Limit: 1})
 		var denied *youdubot.QueryError
 		require.ErrorAs(t, err, &denied)
 		assert.Equal(t, 70004, denied.Code)
@@ -195,32 +182,27 @@ func TestListMessages(t *testing.T) {
 			assertRequest(t, r, `{"sessionId":"g","before":0,"limit":50}`)
 			queryReply(t, w, 200, 0, `{"messages":[{"syncId":9007199254740993,"msgUid":"uid","sender":9007199254740995,"sendTime":1700000000123,"msgType":1099511627776,"content":"eyJ0eXBlIjowfQ=="}],"hasMore":true,"nextBefore":9007199254740993}`)
 		case 2:
-			var q im.MessageQuery
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&q))
-			assert.Equal(t, im.MessageQuery{SessionID: "g", Before: 9007199254740993, Limit: 50}, q)
+			assertRequest(t, r, `{"sessionId":"g","before":9007199254740993,"limit":50}`)
 			queryReply(t, w, 200, 0, `{"messages":[{"syncId":21,"msgUid":"","sender":0,"msgType":-1,"content":""}],"hasMore":false,"nextBefore":21}`)
 		default:
 			t.Error("unexpected history query")
 		}
 	})
 	for _, q := range []im.MessageQuery{{}, {SessionID: "g", Limit: 201}, {SessionID: "g", Before: -1}} {
-		_, err := client.ListMessages(t.Context(), q)
+		_, err := client.IM().Messages(t.Context(), q)
 		require.Error(t, err)
 	}
-	var messages []im.Message
-	for page, err := range client.MessagePages(t.Context(), im.MessageQuery{SessionID: "g"}) {
-		require.NoError(t, err)
-		messages = append(messages, page.Messages...)
-	}
+	messages, err := youdubot.Collect(client.IM().AllMessages(t.Context(), "g"))
+	require.NoError(t, err)
 	require.Len(t, messages, 2)
 	m := messages[0]
 	assert.Equal(t, int64(9007199254740993), m.SyncID)
 	assert.Equal(t, "uid", m.UID)
-	assert.Equal(t, "9007199254740995", m.SenderGID)
+	assert.Equal(t, "9007199254740995", m.SenderUserID)
 	assert.Equal(t, int64(1700000000123), m.SendTime.UnixMilli())
 	assert.Equal(t, int64(1<<40), m.Type)
 	assert.Equal(t, "eyJ0eXBlIjowfQ==", m.Content)
-	assert.Equal(t, im.Message{SyncID: 21, SenderGID: "0", Type: -1}, messages[1])
+	assert.Equal(t, im.Message{SyncID: 21, SenderUserID: "0", Type: -1}, messages[1])
 }
 
 func TestInvalidPageNotDelivered(t *testing.T) {
@@ -236,67 +218,64 @@ func TestInvalidPageNotDelivered(t *testing.T) {
 			next := []string{"a", "b", cursor}[i-1]
 			queryReply(t, w, 200, 0, `{"sessions":[{"sessionId":"g"}],"hasMore":true,"nextCursor":"`+next+`"}`)
 		})
-		var pages int
-		for p, err := range client.SessionPages(t.Context(), im.SessionQuery{}) {
-			pages++
-			if pages == 3 {
+		var records, failures int
+		for s, err := range client.IM().AllSessions(t.Context()) {
+			if err != nil {
+				failures++
 				require.ErrorIs(t, err, youdubot.ErrInvalidCursor)
-				assert.Zero(t, p)
+				assert.Zero(t, s)
 				continue
 			}
-			require.NoError(t, err)
-			require.Len(t, p.Sessions, 1)
+			records++
 		}
-		assert.Equal(t, 3, pages)
+		assert.Equal(t, 2, records)
+		assert.Equal(t, 1, failures)
 	}
 	for _, next := range []string{"0", "-1", "10", "11"} {
+		var requests atomic.Int32
 		client := newQueryClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			if requests.Add(1) == 1 {
+				queryReply(t, w, 200, 0, `{"messages":[{"syncId":10}],"hasMore":true,"nextBefore":10}`)
+				return
+			}
 			queryReply(t, w, 200, 0, `{"messages":[{"syncId":9}],"hasMore":true,"nextBefore":`+next+`}`)
 		})
-		var calls int
-		for p, err := range client.MessagePages(t.Context(), im.MessageQuery{SessionID: "s", Before: 10}) {
-			calls++
-			require.ErrorIs(t, err, youdubot.ErrInvalidCursor)
-			assert.Zero(t, p)
+		var records, failures int
+		for m, err := range client.IM().AllMessages(t.Context(), "s") {
+			if err != nil {
+				failures++
+				require.ErrorIs(t, err, youdubot.ErrInvalidCursor)
+				assert.Zero(t, m)
+				continue
+			}
+			records++
 		}
-		assert.Equal(t, 1, calls)
+		assert.Equal(t, 1, records)
+		assert.Equal(t, 1, failures)
+		assert.EqualValues(t, 2, requests.Load())
 	}
 }
 
-func TestHistoryPagination(t *testing.T) {
+func TestIMListingStopsEarly(t *testing.T) {
 	t.Parallel()
-	var n atomic.Int32
+	var requests atomic.Int32
 	client := newQueryClient(t, func(w http.ResponseWriter, r *http.Request) {
-		switch n.Add(1) {
-		case 1, 2:
-			queryReply(t, w, 200, 0, `{"sessions":[],"hasMore":true,"nextCursor":"loop"}`)
-		case 3, 4, 5:
-			queryReply(t, w, 200, 0, `{"messages":[],"hasMore":true,"nextBefore":15}`)
-		default:
-			t.Error("extra request")
-		}
+		requests.Add(1)
+		queryReply(t, w, 200, 0, `{"messages":[{"syncId":15}],"hasMore":true,"nextBefore":15}`)
 	})
-	var last error
-	for _, err := range client.SessionPages(t.Context(), im.SessionQuery{}) {
-		last = err
-	}
-	require.ErrorIs(t, last, youdubot.ErrInvalidCursor)
-	for _, err := range client.MessagePages(t.Context(), im.MessageQuery{SessionID: "g", Before: 14}) {
-		last = err
-	}
-	require.ErrorIs(t, last, youdubot.ErrInvalidCursor)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	for _, err := range client.MessagePages(ctx, im.MessageQuery{SessionID: "g"}) {
+	var last error
+	for _, err := range client.IM().AllMessages(ctx, "g") {
 		last = err
 		cancel()
 	}
 	require.ErrorIs(t, last, context.Canceled)
-	for _, err := range client.MessagePages(t.Context(), im.MessageQuery{SessionID: "g"}) {
+	for _, err := range client.IM().AllMessages(t.Context(), "g") {
 		require.NoError(t, err)
 		break
 	}
-	assert.EqualValues(t, 5, n.Load())
+	assert.EqualValues(t, 2, requests.Load())
 }
 
 func TestHistoryResponseErrors(t *testing.T) {
@@ -316,22 +295,20 @@ func TestHistoryResponseErrors(t *testing.T) {
 			t.Error("unexpected request")
 		}
 	})
-	_, err := client.ListSessions(t.Context(), im.SessionQuery{Cursor: "\xff"})
+	_, err := client.IM().Sessions(t.Context(), im.SessionQuery{Cursor: "\xff"})
 	require.Error(t, err)
 	q := im.MessageQuery{SessionID: "g"}
-	page, err := client.ListMessages(t.Context(), q)
+	page, err := client.IM().Messages(t.Context(), q)
 	var denied *youdubot.QueryError
 	require.ErrorAs(t, err, &denied)
 	assert.Equal(t, 500, denied.HTTPStatus)
 	assert.Equal(t, 70004, denied.Code)
 	assert.Empty(t, page)
-	for _, readErr := range client.MessagePages(t.Context(), q) {
-		err = readErr
-	}
+	_, err = youdubot.Collect(client.IM().AllMessages(t.Context(), "g"))
 	require.ErrorIs(t, err, youdubot.ErrInvalidCursor)
-	_, err = client.ListMessages(t.Context(), q)
+	_, err = client.IM().Messages(t.Context(), q)
 	require.ErrorIs(t, err, youdubot.ErrInvalidQueryResponse)
-	page, err = client.ListMessages(t.Context(), q)
+	page, err = client.IM().Messages(t.Context(), q)
 	require.NoError(t, err)
 	assert.Empty(t, page.Messages)
 	assert.False(t, page.HasMore)

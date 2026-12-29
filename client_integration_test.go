@@ -3,7 +3,6 @@
 package youdubot_test
 
 import (
-	"context"
 	"os"
 	"testing"
 	"time"
@@ -21,10 +20,8 @@ func TestLiveAuthentication(t *testing.T) {
 	client, err := youdubot.New(host, botID, secret, youdubot.WithStartupTimeout(45*time.Second))
 	require.NoError(t, err)
 
-	run, err := client.Start(t.Context(), youdubot.Handlers{})
-	require.NoError(t, err)
+	require.NoError(t, client.Start(t.Context()))
 	status := client.Status()
-	run.Close()
-	require.ErrorIs(t, run.Wait(), context.Canceled)
-	require.NotEmpty(t, status.BotGID)
+	require.NoError(t, client.Close())
+	require.NotEmpty(t, status.BotUserID)
 }

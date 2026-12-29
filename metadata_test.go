@@ -107,7 +107,7 @@ func TestOwnerGID(t *testing.T) {
 		case <-s.ctx.Done():
 		}
 	}, nil)
-	h := start(t, server, youdubot.Handlers{})
+	h := start(t, server, handlers{})
 	for i, want := range []string{"1001", "9007199254740993", "", "1002", ""} {
 		if i > 0 {
 			select {
@@ -117,8 +117,8 @@ func TestOwnerGID(t *testing.T) {
 			}
 			receive(t, h.ctx, reconnecting)
 			status := h.client.Status()
-			assert.False(t, status.Ready)
-			assert.Empty(t, status.OwnerGID)
+			assert.NotEqual(t, youdubot.StateReady, status.State)
+			assert.Empty(t, status.OwnerUserID)
 			select {
 			case proceed <- struct{}{}:
 			case <-h.ctx.Done():
@@ -127,8 +127,8 @@ func TestOwnerGID(t *testing.T) {
 		}
 		require.NoError(t, h.client.WaitReady(h.ctx))
 		status := h.client.Status()
-		assert.Equal(t, want, status.OwnerGID)
-		assert.Equal(t, "71", status.BotGID)
+		assert.Equal(t, want, status.OwnerUserID)
+		assert.Equal(t, "71", status.BotUserID)
 	}
 }
 
@@ -153,7 +153,7 @@ func TestSessionEventMetadata(t *testing.T) {
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
 	// A different conversation may be dispatched concurrently.
-	var updates []*youdubot.Event
+	var updates []*youdubot.SessionEvent
 	for range bodies {
 		e := receive(t, h.ctx, rec.events)
 		if e.Chat.Type == youdubot.ChatGroup {

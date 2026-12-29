@@ -11,8 +11,8 @@ import (
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
-// Subscribe to session events without registering a message handler.
-func ExampleHandlers_eventsOnly() {
+// Receive session events without handling messages.
+func ExampleClient_OnSession() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -26,18 +26,17 @@ func ExampleHandlers_eventsOnly() {
 		slog.Error("invalid config", "error", err)
 		return
 	}
-	err = client.Run(ctx, sessionEvents(slog.Default()))
-	if err != nil && !errors.Is(err, context.Canceled) {
+	client.OnSession(logSessionUpdates(slog.Default()))
+	if err := client.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("bot stopped", "error", err)
 	}
 }
 
-func sessionEvents(logger *slog.Logger) youdubot.Handlers {
-	return youdubot.Handlers{
-		Event: func(ctx context.Context, e *youdubot.Event) {
-			if e.Type == youdubot.EventSessionUpdate {
-				logger.InfoContext(ctx, "session updated", "chat_id", e.Chat.ID, "version", e.Version)
-			}
-		},
+func logSessionUpdates(logger *slog.Logger) func(context.Context, *youdubot.SessionEvent) error {
+	return func(ctx context.Context, e *youdubot.SessionEvent) error {
+		if e.Type == youdubot.EventSessionUpdate {
+			logger.InfoContext(ctx, "session updated", "chat_id", e.Chat.ID, "version", e.Version)
+		}
+		return nil
 	}
 }

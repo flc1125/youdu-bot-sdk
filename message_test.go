@@ -31,7 +31,7 @@ func FuzzCallbackMetadata(f *testing.F) {
 			return
 		}
 		require.Equal(t, GroupChat("g"), m.Chat)
-		if m.Type == MessageRevoke {
+		if m.Type == messageRevoke {
 			require.Empty(t, m.Text)
 			require.Empty(t, m.Media)
 			require.Nil(t, m.Quote)
@@ -144,7 +144,7 @@ func TestParseEvent(t *testing.T) {
 		`{"eventType":"sessionUpdated","sessionId":"{g}","data":{"type":"group","title":"","oldSession":{"title":"Old Name"}}}`,
 	)})
 	require.NoError(t, err)
-	assert.Equal(t, &Event{Type: EventSessionUpdate, Chat: GroupChat("{g}"), Title: "Old Name", Raw: e.Raw}, e)
+	assert.Equal(t, &SessionEvent{Type: EventSessionUpdate, Chat: GroupChat("{g}"), Title: "Old Name", Raw: e.Raw}, e)
 
 	e, err = parseEvent(wire.Frame{Body: json.RawMessage(`{"event_type":"session_create","session_id":"8","data":{"title":"t"}}`)})
 	require.NoError(t, err)
@@ -154,8 +154,23 @@ func TestParseEvent(t *testing.T) {
 	for input, want := range map[string]EventType{
 		"session_destroy": EventSessionDestroy, "SessionDestroyed": EventSessionDestroy,
 		"session-create": EventSessionCreate, "memberJoined": "member_joined",
+		"SESSION_UPDATE": EventSessionUpdate, "Session_Updated": EventSessionUpdate,
 	} {
 		assert.Equal(t, want, normalizeEventType(input), input)
+	}
+}
+
+func TestChatTypeSpellings(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]ChatType{
+		"single": ChatSingle, "Direct": ChatSingle, "GROUP": ChatGroup, "groupChat": ChatGroup, "channel": "channel", "": ChatUnknown,
+	} {
+		m, _, err := parseMessage(callback(`{"chatId":"42","chatType":"`+input+`"}`), "")
+		require.NoError(t, err)
+		assert.Equal(t, want, m.Chat.Type, input)
+		e, err := parseEvent(callback(`{"eventType":"sessionCreated","sessionId":"42","data":{"type":"` + input + `"}}`))
+		require.NoError(t, err)
+		assert.Equal(t, want, e.Chat.Type, input)
 	}
 }
 
@@ -165,7 +180,8 @@ func TestJSONOmitsRawData(t *testing.T) {
 	raw := json.RawMessage(`{"extra":"private"}`)
 	for _, v := range []any{
 		Message{Text: "visible", Raw: raw},
-		Event{Title: "visible", Raw: raw},
+		SessionEvent{Title: "visible", Raw: raw},
+		Revocation{ID: "visible", Raw: raw},
 		kb.Wiki{Name: "visible", Raw: raw},
 		kb.Document{Title: "visible", Raw: raw},
 		kb.Version{ID: "visible", Raw: raw},
@@ -184,7 +200,7 @@ func TestJSONIgnoresArchivedDiagnostics(t *testing.T) {
 	var m Message
 	require.NoError(t, json.Unmarshal([]byte(`{"ID":"m","Type":"revoke","Raw":{"text":"stale"}}`), &m))
 	assert.Equal(t, "m", m.ID)
-	assert.Equal(t, MessageRevoke, m.Type)
+	assert.Equal(t, messageRevoke, m.Type)
 	assert.Nil(t, m.Raw)
 
 	var rejected ProtocolError

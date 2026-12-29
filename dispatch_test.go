@@ -2,6 +2,7 @@ package youdubot
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,7 +14,7 @@ import (
 func TestDispatcherOrdersEachChat(t *testing.T) {
 	t.Parallel()
 
-	d := newDispatcher(t.Context(), 4, 100, nil)
+	d := newDispatcher(t.Context(), 4, 100, func(slog.Level, string, ...any) {})
 	var mu sync.Mutex
 	seen := map[Chat][]int{}
 	var running, peak atomic.Int32
@@ -42,7 +43,7 @@ func TestDispatcherOrdersEachChat(t *testing.T) {
 func TestDispatcherLimitsConcurrency(t *testing.T) {
 	t.Parallel()
 
-	d := newDispatcher(t.Context(), 2, 100, nil)
+	d := newDispatcher(t.Context(), 2, 100, func(slog.Level, string, ...any) {})
 	release := make(chan struct{})
 	started := make(chan struct{}, 10)
 	var running, peak atomic.Int32
@@ -64,7 +65,7 @@ func TestDispatcherLimitsConcurrency(t *testing.T) {
 func TestDispatcherRejectsWhenFull(t *testing.T) {
 	t.Parallel()
 
-	d := newDispatcher(t.Context(), 1, 2, nil)
+	d := newDispatcher(t.Context(), 1, 2, func(slog.Level, string, ...any) {})
 	release := make(chan struct{})
 	block := func(context.Context) { <-release }
 	assert.True(t, d.submit(SingleChat("1"), block))
@@ -80,7 +81,7 @@ func TestDispatcherRecoversPanicsAndStopsOnCancel(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	d := newDispatcher(ctx, 1, 10, nil)
+	d := newDispatcher(ctx, 1, 10, func(slog.Level, string, ...any) {})
 	chat := SingleChat("1")
 	var ran atomic.Int32
 	d.submit(chat, func(context.Context) { ran.Add(1); panic("boom") })

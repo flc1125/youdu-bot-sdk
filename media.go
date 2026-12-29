@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"path/filepath"
 
+	"github.com/flc1125/youdu-bot-sdk/internal/transport"
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
@@ -135,7 +136,7 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return Media{}, &requestError{operation: "upload", cause: err}
+		return Media{}, &transport.RequestError{Operation: "upload", Cause: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -167,10 +168,19 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 	return m, nil
 }
 
+// Download is an open media file. The caller must close it.
+type Download struct {
+	io.ReadCloser
+	// ContentType is the response's Content-Type header, or empty if absent.
+	ContentType string
+	// Size is the length in bytes, or -1 if the server did not report it.
+	Size int64
+}
+
 // Download opens a stream for the given media file. The caller must close the
-// returned [io.ReadCloser]. Download returns [ErrNotStarted] before startup.
+// returned [Download]. Download returns [ErrNotStarted] before startup.
 // Once started, it waits for authentication until ctx is done or the client stops.
-func (c *Client) Download(ctx context.Context, m Media) (io.ReadCloser, error) {
+func (c *Client) Download(ctx context.Context, m Media) (*Download, error) {
 	if m.ID == "" {
 		return nil, errors.New("youdubot: media ID is required")
 	}
@@ -190,13 +200,13 @@ func (c *Client) Download(ctx context.Context, m Media) (io.ReadCloser, error) {
 	req.Header.Set("X-Token", cn.token)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, &requestError{operation: "download", cause: err}
+		return nil, &transport.RequestError{Operation: "download", Cause: err}
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
 		return nil, &MediaHTTPError{Operation: "download", HTTPStatus: resp.StatusCode}
 	}
-	return resp.Body, nil
+	return &Download{ReadCloser: resp.Body, ContentType: resp.Header.Get("Content-Type"), Size: resp.ContentLength}, nil
 }
 
 // multipartFile is a multipart request body with a single file field. The server requires Content-Length, so the

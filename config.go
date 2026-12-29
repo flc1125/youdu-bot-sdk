@@ -46,7 +46,8 @@ func WithDevice(d Device) Option {
 	return optionFunc(func(c *config) { c.device = d })
 }
 
-// WithLogger enables best-effort, asynchronous diagnostics. A full queue
+// WithLogger enables best-effort, asynchronous diagnostics. Without it, only
+// callback failures and a missing bot user ID are logged, to [slog.Default]. A full queue
 // drops logs. Shutdown discards queued logs and does not wait for a blocked
 // handler. The logger must remain safe to use until any active call returns.
 func WithLogger(l *slog.Logger) Option {
@@ -93,6 +94,14 @@ func WithUploadBufferLimit(n int64) Option {
 	return optionFunc(func(c *config) { c.uploadBufferLimit = n })
 }
 
+// WithMaxFrameSize limits the size in bytes of one WebSocket frame from the server.
+// The limit must be positive and defaults to 16 MiB. A larger frame ends the
+// connection, so a callback that the server delivers again can keep the client
+// reconnecting until the limit is raised.
+func WithMaxFrameSize(n int64) Option {
+	return optionFunc(func(c *config) { c.maxFrameSize = n })
+}
+
 type config struct {
 	ep            endpoints
 	botID, secret string
@@ -104,7 +113,7 @@ type config struct {
 	heartbeat, pongTimeout, ackTimeout time.Duration
 	startupTimeout                     time.Duration
 	maxConcurrency, queueSize          int
-	uploadBufferLimit                  int64
+	uploadBufferLimit, maxFrameSize    int64
 }
 
 func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
@@ -125,6 +134,7 @@ func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
 		maxConcurrency:    16,
 		uploadBufferLimit: 8 << 20,
 		queueSize:         256,
+		maxFrameSize:      16 << 20,
 	}
 	for _, opt := range opts {
 		if nilArgument(opt) {
@@ -144,7 +154,9 @@ func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
 	if c.uploadBufferLimit < 0 {
 		return config{}, errors.New("youdubot: negative upload buffer limit")
 	}
-	c.logger = cmp.Or(c.logger, slog.New(slog.DiscardHandler))
+	if c.maxFrameSize <= 0 {
+		return config{}, errors.New("youdubot: maximum frame size must be positive")
+	}
 	c.device = c.device.withDefaults()
 	return c, nil
 }

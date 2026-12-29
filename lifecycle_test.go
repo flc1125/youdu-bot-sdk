@@ -41,22 +41,18 @@ func TestStartAuthenticatesBeforeReturning(t *testing.T) {
 		}
 	}, nil)
 	client := newClient(t, server, youdubot.WithStartupTimeout(2*time.Second))
-	run, err := client.Start(ctx, youdubot.Handlers{})
-	require.NoError(t, err)
-	defer run.Close()
+	require.NoError(t, client.Start(ctx))
+	defer func() { _ = client.Close() }()
 	assert.EqualValues(t, 2, attempts.Load())
-	assert.Equal(t, youdubot.Status{State: youdubot.StateReady, Ready: true, BotGID: "71"}, client.Status())
-	_, err = client.Send(ctx, youdubot.SingleChat("barrier"), youdubot.Text("done"))
-	require.NoError(t, err)
-	require.ErrorIs(t, client.Run(ctx, youdubot.Handlers{}), youdubot.ErrAlreadyStarted)
-	run.Close()
-	require.ErrorIs(t, run.Wait(), context.Canceled)
+	assert.Equal(t, youdubot.Status{State: youdubot.StateReady, BotUserID: "71"}, client.Status())
+	require.NoError(t, client.Send(ctx, youdubot.SingleChat("barrier"), youdubot.Text("done")))
+	require.ErrorIs(t, client.Run(ctx), youdubot.ErrAlreadyStarted)
+	require.NoError(t, client.Close())
+	require.ErrorIs(t, client.Wait(), context.Canceled)
 	assert.Equal(t, youdubot.StateStopped, client.Status().State)
 	assert.ErrorIs(t, client.WaitReady(ctx), youdubot.ErrClosed)
 	assert.NoError(t, ctx.Err())
-	again, err := client.Start(ctx, youdubot.Handlers{})
-	assert.Nil(t, again)
-	assert.ErrorIs(t, err, youdubot.ErrAlreadyStarted)
+	assert.ErrorIs(t, client.Start(ctx), youdubot.ErrAlreadyStarted)
 }
 
 func TestStartRejectsCredentials(t *testing.T) {
@@ -67,15 +63,14 @@ func TestStartRejectsCredentials(t *testing.T) {
 		}
 	}, nil)
 	client := newClient(t, server, youdubot.WithStartupTimeout(2*time.Second))
-	run, err := client.Start(t.Context(), youdubot.Handlers{})
-	require.Nil(t, run)
+	err := client.Start(t.Context())
 	rejected, ok := errors.AsType[*youdubot.ProtocolError](err)
 	require.True(t, ok)
 	assert.Equal(t, youdubot.CodeAuthFailed, rejected.Code)
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 	assert.Equal(t, youdubot.StateStopped, client.Status().State)
 	assert.ErrorIs(t, client.WaitReady(t.Context()), err)
-	assert.ErrorIs(t, client.Run(t.Context(), youdubot.Handlers{}), youdubot.ErrAlreadyStarted)
+	assert.ErrorIs(t, client.Run(t.Context()), youdubot.ErrAlreadyStarted)
 }
 
 func TestStartupTimeoutPreservesLastError(t *testing.T) {
@@ -89,7 +84,7 @@ func TestStartupTimeoutPreservesLastError(t *testing.T) {
 	youdubot.SetBackoff(client, func(int) time.Duration { return time.Hour })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	err := client.Run(ctx, youdubot.Handlers{})
+	err := client.Run(ctx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.NoError(t, ctx.Err())
 	last, ok := errors.AsType[*youdubot.ProtocolError](err)
@@ -118,8 +113,7 @@ func TestStartupTimeoutClosesPendingAuthentication(t *testing.T) {
 	client := newClient(t, server, youdubot.WithStartupTimeout(500*time.Millisecond))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	run, err := client.Start(ctx, youdubot.Handlers{})
-	require.Nil(t, run)
+	err := client.Start(ctx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.NotErrorIs(t, err, context.Canceled)
 	assert.Equal(t, youdubot.StateStopped, client.Status().State)
@@ -165,14 +159,12 @@ func TestStartupTimeoutDoesNotLimitReconnects(t *testing.T) {
 		}
 	}, nil)
 	client := newClient(t, server, youdubot.WithStartupTimeout(timeout))
-	run, err := client.Start(ctx, youdubot.Handlers{})
-	require.NoError(t, err)
-	defer run.Close()
+	require.NoError(t, client.Start(ctx))
+	defer func() { _ = client.Close() }()
 	close(disconnect)
 	receive(t, ctx, reconnecting)
-	_, err = client.Send(ctx, youdubot.SingleChat("barrier"), youdubot.Text("done"))
-	require.NoError(t, err)
-	assert.Equal(t, "72", client.Status().BotGID)
+	require.NoError(t, client.Send(ctx, youdubot.SingleChat("barrier"), youdubot.Text("done")))
+	assert.Equal(t, "72", client.Status().BotUserID)
 }
 
 func TestStartUsesParentUntilShutdown(t *testing.T) {
@@ -187,12 +179,11 @@ func TestStartUsesParentUntilShutdown(t *testing.T) {
 	client := newClient(t, server, youdubot.WithStartupTimeout(0))
 	lifetime, stop := context.WithCancel(ctx)
 	defer stop()
-	run, err := client.Start(lifetime, youdubot.Handlers{})
-	require.NoError(t, err)
-	defer run.Close()
+	require.NoError(t, client.Start(lifetime))
+	defer func() { _ = client.Close() }()
 	stop()
 	done := make(chan error, 1)
-	go func() { done <- run.Wait() }()
+	go func() { done <- client.Wait() }()
 	require.ErrorIs(t, receive(t, ctx, done), context.Canceled)
 	assert.Equal(t, youdubot.StateStopped, client.Status().State)
 	assert.ErrorIs(t, client.WaitReady(ctx), context.Canceled)
@@ -214,13 +205,12 @@ func TestStartWaitReportsBackgroundRejection(t *testing.T) {
 		s.ack(auth, youdubot.CodeAuthFailed, nil)
 	}, nil)
 	client := newClient(t, server)
-	run, err := client.Start(ctx, youdubot.Handlers{})
-	require.NoError(t, err)
-	rejected, ok := errors.AsType[*youdubot.ProtocolError](run.Wait())
+	require.NoError(t, client.Start(ctx))
+	rejected, ok := errors.AsType[*youdubot.ProtocolError](client.Wait())
 	require.True(t, ok)
 	assert.Equal(t, youdubot.CodeAuthFailed, rejected.Code)
-	run.Close()
-	assert.ErrorIs(t, run.Wait(), rejected)
+	assert.ErrorIs(t, client.Close(), rejected, "Close reports why the client had already stopped")
+	assert.ErrorIs(t, client.Wait(), rejected)
 	assert.ErrorIs(t, client.WaitReady(ctx), rejected)
 }
 
@@ -229,57 +219,43 @@ func TestStopFromCallback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	server := newFakeServer(t, func(s fakeSocket) {
-		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("cb", textMessage) {
+		if _, ok := s.accept(map[string]any{"token": "session", "gid": 71}); ok && s.message("cb", textMessage) {
 			s.drain()
 		}
 	}, nil)
 	client := newClient(t, server)
-	handle := make(chan *youdubot.Run, 1)
+	lifetime, stop := context.WithCancel(ctx)
+	defer stop()
 	stopped := make(chan struct{})
 	release := make(chan struct{})
 	exited := make(chan struct{})
-	run, err := client.Start(ctx, youdubot.Handlers{Message: func(callbackCtx context.Context, _ *youdubot.Incoming) {
+	client.OnMessage(func(callbackCtx context.Context, _ *youdubot.Incoming) error {
 		defer close(exited)
-		select {
-		case r := <-handle:
-			r.Stop()
-			r.Stop()
-		case <-ctx.Done():
-			return
-		}
+		stop()
 		<-callbackCtx.Done()
 		close(stopped)
 		select {
 		case <-release:
 		case <-ctx.Done():
 		}
-	}})
-	require.NoError(t, err)
-	waited := make(chan error, 1)
-	go func() { waited <- run.Wait() }()
-	handle <- run
+		return callbackCtx.Err()
+	})
+	client.OnError(func(_ context.Context, err error) { t.Errorf("shutdown reported as a failure: %v", err) })
+	go func() { _ = client.Start(lifetime) }()
 	receive(t, ctx, stopped)
+	waited := make(chan error, 1)
+	go func() { waited <- client.Wait() }()
 	closed := make(chan struct{})
 	go func() {
-		run.Close()
+		assert.NoError(t, client.Close())
 		close(closed)
 	}()
-	repeated := make(chan struct{}, 2)
-	for range 2 {
-		go func() {
-			run.Stop()
-			repeated <- struct{}{}
-		}()
-	}
-	for range 2 {
-		receive(t, ctx, repeated)
-	}
 	select {
 	case <-closed:
 		t.Fatal("Close returned before the callback finished")
 	case err := <-waited:
 		t.Fatalf("Wait returned before the callback finished: %v", err)
-	default:
+	case <-time.After(20 * time.Millisecond):
 	}
 	close(release)
 	receive(t, ctx, closed)
@@ -291,8 +267,7 @@ func TestStopFromCallback(t *testing.T) {
 		t.Fatal("shutdown completed before the callback returned")
 	}
 	assert.Equal(t, youdubot.StateStopped, client.Status().State)
-	_, err = client.Start(ctx, youdubot.Handlers{})
-	assert.ErrorIs(t, err, youdubot.ErrAlreadyStarted)
+	assert.ErrorIs(t, client.Start(ctx), youdubot.ErrAlreadyStarted)
 }
 
 func TestStartCloseWaitsForCallbacks(t *testing.T) {
@@ -308,7 +283,7 @@ func TestStartCloseWaitsForCallbacks(t *testing.T) {
 		}
 	}, nil)
 	client := newClient(t, server)
-	run, err := client.Start(ctx, youdubot.Handlers{Message: func(handlerCtx context.Context, _ *youdubot.Incoming) {
+	handlers{Message: func(handlerCtx context.Context, _ *youdubot.Incoming) {
 		close(entered)
 		<-handlerCtx.Done()
 		close(stopping)
@@ -316,15 +291,15 @@ func TestStartCloseWaitsForCallbacks(t *testing.T) {
 		case <-release:
 		case <-ctx.Done():
 		}
-	}})
-	require.NoError(t, err)
+	}}.register(client)
+	require.NoError(t, client.Start(ctx))
 	receive(t, ctx, entered)
 	closed := make(chan struct{}, 2)
 	waited := make(chan error, 2)
 	for range 2 {
-		go func() { waited <- run.Wait() }()
+		go func() { waited <- client.Wait() }()
 		go func() {
-			run.Close()
+			assert.NoError(t, client.Close())
 			closed <- struct{}{}
 		}()
 	}
@@ -361,13 +336,9 @@ func TestStartCancellationDuringAuthentication(t *testing.T) {
 	lifetime, stop := context.WithCancel(ctx)
 	defer stop()
 	result := make(chan error, 1)
-	go func() {
-		run, err := client.Start(lifetime, youdubot.Handlers{})
-		assert.Nil(t, run)
-		result <- err
-	}()
+	go func() { result <- client.Start(lifetime) }()
 	receive(t, ctx, authenticating)
-	assert.ErrorIs(t, client.Run(ctx, youdubot.Handlers{}), youdubot.ErrAlreadyStarted)
+	assert.ErrorIs(t, client.Run(ctx), youdubot.ErrAlreadyStarted)
 	stop()
 	require.ErrorIs(t, receive(t, ctx, result), context.Canceled)
 	err := receive(t, ctx, ready)

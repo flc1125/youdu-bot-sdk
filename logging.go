@@ -16,7 +16,7 @@ type logEntry struct {
 }
 
 func startLogging(ctx context.Context, logger *slog.Logger) logQueue {
-	if logger.Handler() == slog.DiscardHandler {
+	if logger == nil || logger.Handler() == slog.DiscardHandler {
 		return nil
 	}
 	q := make(logQueue, 32)
@@ -41,4 +41,14 @@ func (q logQueue) write(level slog.Level, message string, args ...any) {
 	case q <- logEntry{level, message, args}:
 	default: // Drop diagnostics under load. Status.Dropped counts callbacks only.
 	}
+}
+
+// alert reports a problem that would otherwise go unnoticed. Unlike other
+// diagnostics, it falls back to the default logger if none was configured.
+func (c *Client) alert(level slog.Level, message string, args ...any) {
+	if c.cfg.logger == nil {
+		slog.Log(context.Background(), level, message, args...)
+		return
+	}
+	c.log.write(level, message, args...)
 }

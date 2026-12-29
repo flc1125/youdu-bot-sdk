@@ -50,13 +50,12 @@ func TestConnectionStateChanges(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- client.Run(ctx, youdubot.Handlers{}) }()
+	go func() { done <- client.Run(ctx) }()
 
 	for attempt := 1; attempt <= 3; attempt++ {
 		assert.Equal(t, attempt, receive(t, ctx, authenticating))
 		status := client.Status()
 		assert.Equal(t, youdubot.StateConnecting, status.State)
-		assert.False(t, status.Ready)
 		assert.Equal(t, attempt-1, status.RetryCount)
 		assert.True(t, status.NextRetryAt.IsZero())
 		advance <- struct{}{}
@@ -64,23 +63,21 @@ func TestConnectionStateChanges(t *testing.T) {
 			require.NoError(t, client.WaitReady(ctx))
 			status = client.Status()
 			assert.Equal(t, youdubot.StateReady, status.State)
-			assert.True(t, status.Ready)
 			assert.Zero(t, status.RetryCount)
 			assert.True(t, status.NextRetryAt.IsZero())
 			assert.NoError(t, status.LastError)
-			assert.Equal(t, "41", status.OwnerGID)
+			assert.Equal(t, "41", status.OwnerUserID)
 			if attempt == 3 {
 				// A snapshot can be held indefinitely without stalling the socket.
 				receive(t, ctx, server.pings)
-				_, err := client.Send(ctx, youdubot.SingleChat("peer"), youdubot.Text("ok"))
+				err := client.Send(ctx, youdubot.SingleChat("peer"), youdubot.Text("ok"))
 				require.NoError(t, err)
 			}
 			advance <- struct{}{}
 		}
 		require.Eventually(t, func() bool { return client.Status().State == youdubot.StateRetryWait }, time.Second, time.Millisecond)
 		status = client.Status()
-		assert.False(t, status.Ready)
-		assert.Empty(t, status.OwnerGID)
+		assert.Empty(t, status.OwnerUserID)
 		assert.Error(t, status.LastError)
 		assert.True(t, status.NextRetryAt.After(time.Now()))
 		if attempt == 2 {
@@ -98,7 +95,6 @@ func TestConnectionStateChanges(t *testing.T) {
 	}
 	stopped := client.Status()
 	assert.Equal(t, youdubot.StateStopped, stopped.State)
-	assert.False(t, stopped.Ready)
 	assert.True(t, stopped.NextRetryAt.IsZero())
 	assert.Zero(t, stopped.RetryCount)
 }

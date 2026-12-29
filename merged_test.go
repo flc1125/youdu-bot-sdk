@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/text/encoding/simplifiedchinese"
 
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
@@ -23,7 +25,7 @@ func TestMergedMessage(t *testing.T) {
 	assert.Equal(t, int64(1759999990000), text.Time.UnixMilli())
 	assert.Equal(t, "第一条：先做缓存", text.Text)
 	assert.False(t, file.Invalid)
-	assert.Equal(t, []youdubot.AttachmentSummary{{Kind: youdubot.MediaFile, ID: "media-fixture-file", Name: "方案.txt", Size: 12}}, file.Attachments)
+	assert.Equal(t, []youdubot.Media{{Kind: youdubot.MediaFile, ID: "media-fixture-file", Name: "方案.txt", Size: 12}}, file.Media)
 	assert.Empty(t, m.Media)
 }
 
@@ -67,7 +69,7 @@ func TestMergedRevocations(t *testing.T) {
 		assert.True(t, item.Revoked)
 		assert.False(t, item.Invalid)
 		assert.Empty(t, item.Text)
-		assert.Empty(t, item.Attachments)
+		assert.Empty(t, item.Media)
 		assert.Nil(t, item.Quote)
 		assert.Nil(t, item.Merged)
 	}
@@ -96,9 +98,22 @@ func TestMalformedMergedItem(t *testing.T) {
 	for _, entry := range items[1:4] {
 		assert.True(t, entry.Invalid)
 	}
-	require.Len(t, items[4].Attachments, 1)
-	assert.Equal(t, "doc.txt", items[4].Attachments[0].Name)
-	assert.Equal(t, "next", receive(t, h.ctx, rec.messages).Message.Text)
+	require.Len(t, items[4].Media, 1)
+	assert.Equal(t, "doc.txt", items[4].Media[0].Name)
+	assert.Equal(t, "next", receive(t, h.ctx, rec.messages).Text)
+}
+
+func TestMergedEntryEncodings(t *testing.T) {
+	t.Parallel()
+	content, err := simplifiedchinese.GB18030.NewEncoder().String(`{"msgType":0,"text":[{"txt":"方案😀"}]}`)
+	require.NoError(t, err)
+	require.False(t, utf8.ValidString(content))
+	m := replayMessage(t, mergedBody(encodedItem(content), encodedItem("{\"text\":\"\xff\xff\"}"), encodedItem(`{"msgType":0,"text":[{"txt":"方案"}]}`)))
+	require.NotNil(t, m.Merged)
+	require.Len(t, m.Merged.Items, 3)
+	assert.Equal(t, "方案😀", m.Merged.Items[0].Text)
+	assert.True(t, m.Merged.Items[1].Invalid, "neither UTF-8 nor GB18030")
+	assert.Equal(t, "方案", m.Merged.Items[2].Text)
 }
 
 func TestMergedLimits(t *testing.T) {
@@ -162,7 +177,7 @@ func TestMergedEntryContent(t *testing.T) {
 	assert.True(t, items[1].Invalid)
 	assert.True(t, items[2].Invalid)
 	assert.Equal(t, "ok", items[3].Text)
-	assert.Equal(t, []youdubot.AttachmentSummary{{Kind: youdubot.MediaImage, ID: "pic", Name: "cat.png"}}, items[3].Attachments)
+	assert.Equal(t, []youdubot.Media{{Kind: youdubot.MediaImage, ID: "pic", Name: "cat.png"}}, items[3].Media)
 }
 
 func TestMergedSharesBudget(t *testing.T) {

@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding/simplifiedchinese"
+
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
@@ -29,8 +31,9 @@ type MergedItem struct {
 	Time   time.Time
 	// Text contains the entry's text and native emoji codes.
 	Text string
-	// Attachments lists descriptions of forwarded media.
-	Attachments []AttachmentSummary
+	// Media lists forwarded attachments. The server may still refuse to let the
+	// bot download one.
+	Media []Media
 	// Quote holds the referenced message in a quoted entry.
 	Quote *Quote
 	// Merged contains a nested forwarded conversation.
@@ -39,14 +42,6 @@ type MergedItem struct {
 	Revoked bool `json:",omitempty"`
 	// Invalid reports an entry whose content could not be decoded.
 	Invalid bool
-}
-
-// AttachmentSummary describes forwarded media. Its ID does not guarantee
-// that the original file is available to the bot for download.
-type AttachmentSummary struct {
-	Kind     MediaKind
-	ID, Name string
-	Size     int64
 }
 
 const (
@@ -110,7 +105,7 @@ func (b *mergeBudget) item(raw json.RawMessage, depth int) (MergedItem, bool) {
 	}
 	b.bytes += len(data)
 	var d *wire.Decoded
-	if !utf8.Valid(data) || json.Unmarshal(data, &d) != nil || d == nil {
+	if data = entryText(data); json.Unmarshal(data, &d) != nil || d == nil {
 		return item, false
 	}
 
@@ -138,8 +133,19 @@ func (b *mergeBudget) item(raw json.RawMessage, depth int) (MergedItem, bool) {
 	} else {
 		a.add(d.File, MediaFile)
 	}
-	for _, m := range a.media("") {
-		item.Attachments = append(item.Attachments, AttachmentSummary{Kind: m.Kind, ID: m.ID, Name: m.Name, Size: m.Size})
-	}
+	item.Media = a.media("")
 	return item, false
+}
+
+// Early Youdu versions encoded some entries as GBK. GB18030 is a superset.
+// It returns nil if the bytes are text in neither encoding.
+func entryText(data []byte) []byte {
+	if utf8.Valid(data) {
+		return data
+	}
+	decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(data)
+	if err != nil || bytes.ContainsRune(decoded, utf8.RuneError) {
+		return nil
+	}
+	return decoded
 }

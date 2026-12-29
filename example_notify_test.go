@@ -2,6 +2,7 @@ package youdubot_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -29,17 +30,16 @@ func ExampleClient_Start() {
 }
 
 func notify(ctx context.Context, client *youdubot.Client, to youdubot.Chat) error {
-	run, err := client.Start(ctx, youdubot.Handlers{})
-	if err != nil {
+	if err := client.Start(ctx); err != nil {
 		return err
 	}
-	defer run.Close()
+	defer func() { _ = client.Close() }()
 
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	result, err := client.Send(sendCtx, to, youdubot.Text("Task complete"))
-	if result.Outcome() == youdubot.Unknown {
-		return fmt.Errorf("check delivery of request %s before retrying: %w", result.RequestID, err)
+	err := client.Send(sendCtx, to, youdubot.Text("Task complete"))
+	if failure, ok := errors.AsType[*youdubot.DeliveryError](err); ok && failure.Outcome == youdubot.Unknown {
+		return fmt.Errorf("check delivery of request %s before retrying: %w", failure.RequestID, err)
 	}
 	return err
 }

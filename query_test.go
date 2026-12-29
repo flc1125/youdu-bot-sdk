@@ -3,6 +3,8 @@ package youdubot_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"iter"
 	"net/http"
 	"strconv"
 	"strings"
@@ -108,12 +110,12 @@ func TestConcurrentQueryTokens(t *testing.T) {
 	}))
 	var group sync.WaitGroup
 	for range readers {
-		group.Go(func() { _, err := client.ListSessions(ctx, im.SessionQuery{}); assert.NoError(t, err) })
+		group.Go(func() { _, err := client.IM().Sessions(ctx, im.SessionQuery{}); assert.NoError(t, err) })
 	}
 	receive(t, ctx, started)
 	canceled, stop := context.WithCancel(ctx)
 	stop()
-	_, err := client.ListSessions(canceled, im.SessionQuery{})
+	_, err := client.IM().Sessions(canceled, im.SessionQuery{})
 	assert.ErrorIs(t, err, context.Canceled)
 	permit()
 	group.Wait()
@@ -140,7 +142,7 @@ func TestQueryCanceledDuringRefresh(t *testing.T) {
 		reads.Add(1)
 		queryReply(t, w, 401, 70003, `{}`)
 	}))
-	_, err := client.ListSessions(ctx, im.SessionQuery{})
+	_, err := client.IM().Sessions(ctx, im.SessionQuery{})
 	require.ErrorIs(t, err, context.Canceled)
 	assert.EqualValues(t, 2, tokens.Load())
 	assert.EqualValues(t, 1, reads.Load())
@@ -164,9 +166,9 @@ func TestRejectedRefreshIsNotReused(t *testing.T) {
 		}
 		queryReply(t, w, 401, 70003, "{}")
 	}))
-	_, err := c.ListSessions(t.Context(), im.SessionQuery{})
+	_, err := c.IM().Sessions(t.Context(), im.SessionQuery{})
 	require.Error(t, err)
-	_, err = c.ListSessions(t.Context(), im.SessionQuery{})
+	_, err = c.IM().Sessions(t.Context(), im.SessionQuery{})
 	require.NoError(t, err)
 	require.Len(t, attempts, 3)
 	for _, want := range []string{"Bearer 1", "Bearer 2", "Bearer 3"} {
@@ -210,7 +212,7 @@ func TestQueryFailures(t *testing.T) {
 				}
 				queryReply(t, w, tc.status, tc.code, tc.body)
 			}))
-			_, err := client.ListSessions(t.Context(), im.SessionQuery{})
+			_, err := client.IM().Sessions(t.Context(), im.SessionQuery{})
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "private")
 			if tc.status == 200 || tc.status == 0 {
@@ -228,4 +230,22 @@ func TestQueryFailures(t *testing.T) {
 			assert.EqualValues(t, want, calls.Load())
 		})
 	}
+}
+
+func TestCollect(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("page failed")
+	listing := func(err error) iter.Seq2[int, error] {
+		return func(yield func(int, error) bool) {
+			if yield(1, nil) && yield(2, nil) && err != nil {
+				yield(0, err)
+			}
+		}
+	}
+	records, err := youdubot.Collect(listing(nil))
+	require.NoError(t, err)
+	assert.Equal(t, []int{1, 2}, records)
+	records, err = youdubot.Collect(listing(failed))
+	require.ErrorIs(t, err, failed)
+	assert.Nil(t, records)
 }

@@ -92,7 +92,8 @@ func (m Media) wire() wire.Media {
 // Upload uploads r as a file with the given kind and name. Pass the returned
 // [Media] to [Client.Send] or [Incoming.Reply] to send the file.
 //
-// Upload waits for an authenticated connection before reading r. It streams r
+// Upload returns [ErrNotStarted] before startup. Once started, it waits
+// for an authenticated connection before reading r. It streams r
 // if its length can be determined through Len or [io.Seeker]. If seeking
 // cannot restore the original position, Upload fails before sending the file.
 // For unknown lengths it buffers r in memory, checking ctx between reads.
@@ -109,7 +110,7 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 	if nilArgument(r) {
 		return Media{}, errors.New("youdubot: media reader is nil")
 	}
-	if err := c.WaitReady(ctx); err != nil {
+	if _, err := c.acquire(ctx); err != nil {
 		return Media{}, err
 	}
 	contentType := cmp.Or(mime.TypeByExtension(filepath.Ext(name)), "application/octet-stream")
@@ -161,8 +162,8 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 }
 
 // Download opens a stream for the given media file. The caller must close the
-// returned [io.ReadCloser]. Download waits for an authenticated connection
-// until ctx is done or the client stops.
+// returned [io.ReadCloser]. Download returns [ErrNotStarted] before startup.
+// Once started, it waits for authentication until ctx is done or the client stops.
 func (c *Client) Download(ctx context.Context, m Media) (io.ReadCloser, error) {
 	if m.ID == "" {
 		return nil, errors.New("youdubot: media ID is required")

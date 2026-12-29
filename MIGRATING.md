@@ -63,7 +63,19 @@ var _ Replier = (*youdubot.Incoming)(nil)
 
 ### Choose how to start the bot
 
-Keep `Run` for a blocking service. If you used a goroutine and `WaitReady` to send a notification, [`Start(ctx, youdubot.Handlers{})`](example_notify_test.go) now waits for authentication and returns a handle. Defer `run.Close()` to stop the client and wait for cleanup. Each client can start only once.
+Before startup, `Send`, `SendTextParts`, `Upload` and `Download` now return `ErrNotStarted` immediately. An upload leaves its reader untouched. Replace `go client.Run(...)` followed by an immediate send with the [notification example](example_notify_test.go).
+
+```go
+run, err := client.Start(ctx, youdubot.Handlers{})
+if err != nil {
+	return err
+}
+defer run.Close()
+```
+
+Keep `Run` for a blocking service. `WaitReady` can still wait before startup. Both sends and media transfers still wait during authentication and reconnects. Each client can start only once.
+
+Inside a callback, request shutdown with `run.Stop()` and return. If the handle is unavailable, cancel the parent context. A callback can run before `Start` returns. Call `Wait` or `Close` only outside callbacks because both wait for active callbacks to finish.
 
 Use `WithStartupTimeout` to bound the initial authentication and its retries. Its default is zero. A deadline on the context passed to `Start` or `Run` applies to the entire lifetime, including reconnects.
 
@@ -100,6 +112,10 @@ For direct-only commands, replace `m.Chat.Type == youdubot.ChatSingle` with `pee
 ### Check batch and document errors
 
 `ReadDocuments` now stops the batch when token acquisition or refresh fails. Check the returned error even when the result slice is nonempty. If refresh fails on the second document, only the first result is returned. Inspect each completed item's `Err` for a missing or denied document. Use `errors.AsType[*youdubot.QueryError](err)` to read a wrapped V5 status and code.
+
+### Handle reconnects after reply timeouts
+
+The SDK now bounds the number of late reply ACKs tracked per connection. A reply timeout at capacity can force a reconnect, including while other requests are in flight. Use `result.Outcome()` for each request and investigate `Unknown` before retrying. Normal in-flight requests do not consume this allowance.
 
 ### Check message handling and uploads
 

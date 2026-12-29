@@ -1,6 +1,9 @@
 package youdubot
 
 import (
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,18 +16,99 @@ func ack(reqID string, code int) wire.Frame {
 	return wire.Frame{Headers: wire.Headers{ReqID: reqID}, Code: &code}
 }
 
+func TestLateAckBudget(t *testing.T) {
+	t.Parallel()
+	var r ackRouter
+	// Active requests do not consume the late ACK budget.
+	waiters := make([]*ackWaiter, 10_000)
+	for i := range waiters {
+		waiters[i] = r.expect(strconv.Itoa(i))
+		require.NotNil(t, waiters[i])
+	}
+	assert.Zero(t, r.late)
+	for i, w := range waiters {
+		f, overflow := r.abandon(w, true)
+		require.Nil(t, f)
+		require.LessOrEqual(t, r.late, maxLateReplyACKs)
+		require.Equal(t, i == maxLateReplyACKs, overflow)
+		if i < maxLateReplyACKs {
+			require.Equal(t, i+1, r.late)
+			require.Nil(t, r.waiting[w.reqID][0], "the marker must release the waiter and its channel")
+		}
+	}
+	assert.Empty(t, r.waiting)
+	assert.Zero(t, r.late)
+	assert.Nil(t, r.expect("new"))
+	r.deliver(ack("1", 0))
+	assert.Nil(t, r.expect("1"), "a late ACK cannot reopen a retired connection")
+}
+
+func TestLateAckFreesSlot(t *testing.T) {
+	t.Parallel()
+	var r ackRouter
+	for i := range maxLateReplyACKs {
+		r.abandon(r.expect(strconv.Itoa(i)), true)
+	}
+	r.deliver(ack("0", 500))
+	r.deliver(ack("0", 0))
+	r.deliver(ack("unknown", 0))
+	require.Equal(t, maxLateReplyACKs-1, r.late)
+	w := r.expect("0")
+	require.NotNil(t, w)
+	_, overflow := r.abandon(w, true)
+	assert.False(t, overflow)
+	assert.Equal(t, maxLateReplyACKs, r.late)
+}
+
+func TestLateAckConcurrentOverflow(t *testing.T) {
+	t.Parallel()
+	var r ackRouter
+	var wg sync.WaitGroup
+	var overflows atomic.Int32
+	start := make(chan struct{})
+	for i := range maxLateReplyACKs + 32 {
+		w := r.expect(strconv.Itoa(i))
+		require.NotNil(t, w)
+		if i < maxLateReplyACKs {
+			_, overflow := r.abandon(w, true)
+			require.False(t, overflow)
+			continue
+		}
+		wg.Go(func() {
+			<-start
+			if _, overflow := r.abandon(w, true); overflow {
+				overflows.Add(1)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	assert.EqualValues(t, 1, overflows.Load())
+	assert.Nil(t, r.expect("new"))
+}
+
+func TestAckRouterPendingID(t *testing.T) {
+	t.Parallel()
+	var r ackRouter
+	r.expect("req")
+	second := r.expect("req")
+	r.abandon(second, true)
+	// A live waiter ahead of the marker must not hide it during registration.
+	assert.Nil(t, r.expect("req"))
+}
+
 func TestAckRouterTombstoneAbsorbsLateAck(t *testing.T) {
 	t.Parallel()
 
 	var r ackRouter
 	first := r.expect("req")
-	_, ok := r.abandon(first, true)
-	require.False(t, ok)
-	assert.True(t, r.awaitingLateAck("req"))
-
 	second := r.expect("req")
+	f, overflow := r.abandon(first, true)
+	require.Nil(t, f)
+	require.False(t, overflow)
+	assert.Equal(t, 1, r.late)
 	r.deliver(ack("req", 500)) // the late ACK of the first request
-	assert.False(t, r.awaitingLateAck("req"))
+	assert.Zero(t, r.late)
 	select {
 	case f := <-second.ack:
 		t.Fatalf("late ACK reached the next request: %+v", f)
@@ -41,8 +125,9 @@ func TestAckRouterAbandonReturnsArrivedAck(t *testing.T) {
 	var r ackRouter
 	w := r.expect("req")
 	r.deliver(ack("req", 0))
-	f, ok := r.abandon(w, true)
-	require.True(t, ok)
+	f, overflow := r.abandon(w, true)
+	require.NotNil(t, f)
+	require.False(t, overflow)
 	assert.Equal(t, 0, *f.Code)
 	assert.Empty(t, r.waiting)
 }
@@ -52,8 +137,9 @@ func TestAckRouterRemovesUniqueWaiter(t *testing.T) {
 
 	var r ackRouter
 	w := r.expect("send")
-	_, ok := r.abandon(w, false)
-	require.False(t, ok)
+	f, overflow := r.abandon(w, false)
+	require.Nil(t, f)
+	require.False(t, overflow)
 	assert.Empty(t, r.waiting)
 	r.deliver(ack("send", 0))
 	r.deliver(ack("unknown", 0))

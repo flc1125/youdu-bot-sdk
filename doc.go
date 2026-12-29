@@ -13,12 +13,15 @@
 // a single chat explicitly identifying its sender.
 //
 // For a one-off notification, see the [Client.Start] example. Start waits
-// for authentication and returns a handle. [Run.Close] stops the client
-// and waits for cleanup. [Run.Wait] reports the exit error.
+// for authentication and returns a handle. [Run.Stop] requests shutdown
+// without waiting. Outside callbacks, [Run.Close] stops the client and
+// waits for cleanup. [Run.Wait] reports the exit error.
 //
 // The context passed to either entry point controls the entire lifetime.
 // [WithStartupTimeout] limits the first authentication and its retries.
 // [Client.Status] reports the current connection state.
+// Before startup, sends and media operations return [ErrNotStarted].
+// [Client.WaitReady] can wait for another goroutine to start the client.
 //
 // # Sending messages and media
 //
@@ -31,6 +34,8 @@
 // [Unknown] request may have been delivered even if another request caused
 // a session error. Pass [WithFallback] to a reply to allow one direct send
 // after an explicit [CodeContextMissing] rejection.
+// The client reconnects if it cannot safely match late reply ACKs to
+// their requests. It never automatically resends an unconfirmed write.
 //
 // For long text, [Client.SendTextParts] and [Incoming.ReplyTextParts] use
 // [SplitText] and stop on the first unsuccessful part. Inspect

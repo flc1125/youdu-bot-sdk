@@ -80,6 +80,7 @@ type TextPartsResult struct {
 }
 
 // SendTextParts uses [SplitText] to send a long message to a chat.
+// Before startup it returns a zero result and [ErrNotStarted].
 // It waits for each ACK before continuing and stops at the first error.
 // Zero selects [DefaultTextLimit]. No part is retried automatically.
 func (c *Client) SendTextParts(ctx context.Context, to Chat, text string, limit int) (TextPartsResult, error) {
@@ -132,6 +133,9 @@ func (c *Client) sendParts(ctx context.Context, to Chat, in *Incoming, text stri
 			delivery, err = c.send(ctx, to, body)
 		}
 		if err != nil {
+			if err == ErrNotStarted {
+				return progress, err
+			}
 			progress.FailedPart = i + 1
 			progress.FailedDelivery = delivery
 			return progress, err

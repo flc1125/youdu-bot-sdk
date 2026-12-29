@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,18 @@ import (
 
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
+
+func TestWaitReadyBeforeStart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		client, err := youdubot.New("localhost", "test-bot", "secret")
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		require.ErrorIs(t, client.WaitReady(ctx), context.DeadlineExceeded)
+		assert.Equal(t, youdubot.StateIdle, client.Status().State)
+	})
+}
 
 func TestStartAuthenticatesBeforeReturning(t *testing.T) {
 	t.Parallel()
@@ -209,6 +222,77 @@ func TestStartWaitReportsBackgroundRejection(t *testing.T) {
 	run.Close()
 	assert.ErrorIs(t, run.Wait(), rejected)
 	assert.ErrorIs(t, client.WaitReady(ctx), rejected)
+}
+
+func TestStopFromCallback(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("cb", textMessage) {
+			s.drain()
+		}
+	}, nil)
+	client := newClient(t, server)
+	handle := make(chan *youdubot.Run, 1)
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	exited := make(chan struct{})
+	run, err := client.Start(ctx, youdubot.Handlers{Message: func(callbackCtx context.Context, _ *youdubot.Incoming) {
+		defer close(exited)
+		select {
+		case r := <-handle:
+			r.Stop()
+			r.Stop()
+		case <-ctx.Done():
+			return
+		}
+		<-callbackCtx.Done()
+		close(stopped)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}})
+	require.NoError(t, err)
+	waited := make(chan error, 1)
+	go func() { waited <- run.Wait() }()
+	handle <- run
+	receive(t, ctx, stopped)
+	closed := make(chan struct{})
+	go func() {
+		run.Close()
+		close(closed)
+	}()
+	repeated := make(chan struct{}, 2)
+	for range 2 {
+		go func() {
+			run.Stop()
+			repeated <- struct{}{}
+		}()
+	}
+	for range 2 {
+		receive(t, ctx, repeated)
+	}
+	select {
+	case <-closed:
+		t.Fatal("Close returned before the callback finished")
+	case err := <-waited:
+		t.Fatalf("Wait returned before the callback finished: %v", err)
+	default:
+	}
+	close(release)
+	receive(t, ctx, closed)
+	require.ErrorIs(t, receive(t, ctx, waited), context.Canceled)
+	require.NoError(t, ctx.Err())
+	select {
+	case <-exited:
+	default:
+		t.Fatal("shutdown completed before the callback returned")
+	}
+	assert.Equal(t, youdubot.StateStopped, client.Status().State)
+	_, err = client.Start(ctx, youdubot.Handlers{})
+	assert.ErrorIs(t, err, youdubot.ErrAlreadyStarted)
 }
 
 func TestStartCloseWaitsForCallbacks(t *testing.T) {

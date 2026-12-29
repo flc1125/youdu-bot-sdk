@@ -215,5 +215,7 @@ func run(t *testing.T, client *youdubot.Client, h youdubot.Handlers) harness {
 		cancel()
 		<-done
 	})
+	// Let operations wait for authentication without racing Run's startup.
+	require.Eventually(t, func() bool { return client.Status().State != youdubot.StateIdle }, 5*time.Second, time.Millisecond)
 	return harness{client: client, ctx: ctx, result: result}
 }

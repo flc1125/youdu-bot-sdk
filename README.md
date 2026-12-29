@@ -148,7 +148,9 @@ Each client can start once, through either `Run` or `Start`. Startup failure ret
 
 Set `WithStartupTimeout` on `New` to bound the first authentication. When that timeout expires, the error matches `context.DeadlineExceeded` and wraps the last connection failure if available. For example, use `errors.As` to inspect a certificate error. The default has no additional startup deadline.
 
-For long-running services, `run.Wait()` reports the exit error, including a later credential rejection. `run.Close()` cancels the client and waits for active callbacks to finish. It is safe to call repeatedly. If `Close` stops the client, `Wait` returns `context.Canceled`. Inside a callback, cancel the parent context and return so shutdown can finish.
+`run.Stop()` requests shutdown and returns immediately. `run.Close()` requests shutdown and waits for cleanup, including active callbacks. `run.Wait()` waits for cleanup and reports the exit error, including `context.Canceled` on a requested stop or a later credential rejection. All three methods support concurrent and repeated calls.
+
+A callback can run before `Start` returns. Inside a callback, cancel the parent context or call `run.Stop()` if you already have the handle, then return. Calling `Wait` or `Close` there would wait for the callback itself.
 
 <a name="usage"></a>
 
@@ -393,7 +395,16 @@ return client.Run(ctx, youdubot.Handlers{
 
 ### Connection state
 
-`WaitReady` waits for an authenticated connection, including during reconnects. It can wait before another goroutine starts `Run`. A deadline on `WaitReady` only ends that wait. `Start` already waits for authentication. `Status` reports readiness, the bot's user ID, its current owner's user ID, the most recent connection error and the number of callbacks dropped due to backlog.
+Use `Start` when the next operation needs a connection. Starting `Run` in another goroutine and immediately calling `Send` can race with startup.
+
+| Client state | `Send`, `SendTextParts`, `Upload` and `Download` | `WaitReady` |
+| --- | --- | --- |
+| `StateIdle` | Return `ErrNotStarted` before reading an upload or writing a request | Wait for startup and authentication |
+| `StateConnecting` or `StateRetryWait` | Wait for authentication | Wait for authentication |
+| `StateReady` | Proceed | Return `nil` |
+| `StateStopped` | Return `ErrClosed` wrapping the exit error | Return the same error |
+
+The table assumes valid inputs and a live context. A deadline on `WaitReady` only ends that wait. IM queries use separate V5 authentication and work before startup. `Status` reports readiness, the bot's user ID, its current owner's user ID, the most recent connection error and the number of callbacks dropped due to backlog.
 
 `Status().OwnerGID` comes from the current authentication. It is empty while disconnected or when the server omits the owner or returns zero. Require a nonempty owner ID before comparing it to `m.Sender.UserID` for owner-only actions.
 
@@ -440,6 +451,7 @@ The startup timeout and upload buffer limit must be nonnegative. Other durations
 `client.Send` and `in.Reply` return a nil error only after the server acknowledges the message.
 
 - **Multiple replies to one message** are sent one at a time in call order, and can be made from multiple goroutines. If a reply's ACK is still outstanding when the next reply starts, the SDK reconnects before sending it.
+- **Late reply ACKs** consume one slot per timed-out or canceled reply after a write. A matching ACK releases the slot. The SDK currently keeps up to 1,024 such slots per connection, separate from active requests. If another slot is needed, it reconnects. Other writes without an ACK can return `Unknown` and are never resent automatically.
 - **Replies stay bound to the receiving client** across reconnects. Copies of the same `Incoming` share the reply lock.
 - **Backlog and drops**: when the backlog exceeds the queue size set by `WithQueueSize`, new messages are dropped and counted in `Status().Dropped`. Backlog never delays heartbeats or ACKs.
 - **Deduplication** is up to the application. Redeliveries reach the handler. Prefer `Message.UID`, then fall back to `Message.ID`. Skip empty and `"0"` keys. Scope keys to the bot and chat, and bound the retention window. See the [batch example](metadata_test.go).
@@ -449,6 +461,7 @@ The startup timeout and upload buffer limit must be nonnegative. Other durations
 | `ErrDeliveryUnknown` | The request may have been sent but no ACK arrived, so the message may have been delivered. Consider the impact of a duplicate before resending. |
 | `*ProtocolError` | Check `Code` and `Command`. A `"session"` error describes the disconnect. Use `DeliveryResult.Outcome()` to classify each request. The error string omits the server's diagnostic `Message`, which may contain private data. `CodeAuthFailed` means the credentials are wrong. |
 | `*MediaHTTPError` | An upload or download returned a non-200 HTTP status. Check `Operation` and `HTTPStatus`. The SDK discards the response body and server status text. |
+| `ErrNotStarted` | The client is idle. Call `Start` or wait for a background `Run` with `WaitReady` before sending or transferring media. |
 | `ErrClosed` | The client stopped. The error also wraps the reason it exited. |
 | `ErrNotReplyable` | The callback is unbound, its message was replaced, or the callback had no request ID. |
 | `ErrAlreadyStarted` | `Start` or `Run` was called on a client that had already started or stopped. |

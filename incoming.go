@@ -72,7 +72,8 @@ func WithFallback() ReplyOption {
 //
 // Concurrent replies to one callback are serialized. If a previous reply
 // still has an outstanding acknowledgment, the client reconnects before
-// sending. A missing callback or request ID returns [ErrNotReplyable].
+// sending. It also reconnects when too many replies await late ACKs.
+// A missing callback or request ID returns [ErrNotReplyable].
 func (in *Incoming) Reply(ctx context.Context, content Content, opts ...ReplyOption) (DeliveryResult, error) {
 	if !in.canReply() {
 		return DeliveryResult{}, ErrNotReplyable
@@ -125,17 +126,5 @@ func (in *Incoming) unlockReply() { <-in.replying }
 
 // respond requires the caller to hold the reply lock across all attempts.
 func (in *Incoming) respond(ctx context.Context, body wire.Outbound) (DeliveryResult, error) {
-	for {
-		cn, err := in.client.acquire(ctx)
-		if err != nil {
-			return DeliveryResult{}, err
-		}
-		if err := ctx.Err(); err != nil {
-			return DeliveryResult{}, err
-		}
-		if !cn.acks.awaitingLateAck(in.reqID) {
-			return cn.roundTrip(ctx, wire.CmdRespond, in.reqID, body, in.client.cfg.ackTimeout)
-		}
-		cn.close(errors.New("youdubot: previous reply ACK is still pending"))
-	}
+	return in.client.request(ctx, wire.CmdRespond, in.reqID, body)
 }

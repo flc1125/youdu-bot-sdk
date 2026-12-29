@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -19,33 +20,56 @@ const maxFrameBytes = 1 << 20
 // conn is an authenticated WebSocket connection. Its ctx is canceled when the connection ends, with the disconnect reason as the cause.
 type conn struct {
 	identity
-	ws     *websocket.Conn
-	ctx    context.Context
-	cancel context.CancelCauseFunc
-	acks   ackRouter
+	ws        *websocket.Conn
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	acks      ackRouter
+	closeOnce sync.Once
 }
 
 func (cn *conn) close(cause error) {
-	cn.cancel(cause)
-	_ = cn.ws.CloseNow()
+	cn.closeOnce.Do(func() {
+		cn.cancel(cause)
+		_ = cn.ws.CloseNow()
+	})
+}
+
+// request may switch connections before a write. Once a write is attempted,
+// its result is final, including when another request forces a reconnect.
+func (c *Client) request(ctx context.Context, cmd, reqID string, body wire.Outbound) (DeliveryResult, error) {
+	for {
+		cn, err := c.acquire(ctx)
+		if err != nil {
+			return DeliveryResult{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return DeliveryResult{}, err
+		}
+		w := cn.acks.expect(reqID)
+		if w == nil {
+			cn.close(errors.New("youdubot: pending reply ACKs require a new connection"))
+			continue
+		}
+		return cn.roundTrip(ctx, cmd, w, body, c.cfg.ackTimeout)
+	}
 }
 
 // roundTrip sends a request and waits for its ACK. timeout covers both the write and the wait.
-func (cn *conn) roundTrip(ctx context.Context, cmd, reqID string, body wire.Outbound, timeout time.Duration) (DeliveryResult, error) {
+func (cn *conn) roundTrip(ctx context.Context, cmd string, w *ackWaiter, body wire.Outbound, timeout time.Duration) (DeliveryResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
+		cn.acks.abandon(w, false)
 		return DeliveryResult{}, err
 	}
-	result := DeliveryResult{Command: cmd, RequestID: reqID}
-	w := cn.acks.expect(reqID)
-	req := wire.Request{Cmd: cmd, Headers: wire.Headers{ReqID: reqID, Token: cn.token}, Body: body}
+	result := DeliveryResult{Command: cmd, RequestID: w.reqID}
+	req := wire.Request{Cmd: cmd, Headers: wire.Headers{ReqID: w.reqID, Token: cn.token}, Body: body}
 	if err := wsjson.Write(ctx, cn.ws, req); err != nil {
-		f, received := cn.acks.abandon(w, false)
+		f, _ := cn.acks.abandon(w, false)
 		err = deliveryUnknown(cmd, err)
 		cn.close(err)
-		if received {
-			return result.acknowledged(f)
+		if f != nil {
+			return result.acknowledged(*f)
 		}
 		return result, err
 	}
@@ -59,8 +83,12 @@ func (cn *conn) roundTrip(ctx context.Context, cmd, reqID string, body wire.Outb
 		cause = fmt.Errorf("connection closed: %w", context.Cause(cn.ctx))
 	}
 	// Replies reuse the callback's reqId. Keep track of the pending ACK before allowing reuse.
-	if f, ok := cn.acks.abandon(w, cmd == wire.CmdRespond); ok {
-		return result.acknowledged(f)
+	f, overflow := cn.acks.abandon(w, cmd == wire.CmdRespond && cn.ctx.Err() == nil)
+	if f != nil {
+		return result.acknowledged(*f)
+	}
+	if overflow {
+		cn.close(errors.New("youdubot: too many pending reply ACKs"))
 	}
 	return result, deliveryUnknown(cmd, cause)
 }

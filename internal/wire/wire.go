@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -210,8 +210,8 @@ func (id *ID) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Int accepts an exact int64, including decimal and exponent notation.
-// An empty string and null decode as 0.
+// Int accepts an int64. An empty string and null decode as 0. Decimal and
+// exponent notation must give an integer that float64 represents exactly.
 type Int int64
 
 // UnmarshalJSON implements [json.Unmarshaler].
@@ -224,52 +224,16 @@ func (n *Int) UnmarshalJSON(data []byte) error {
 		*n = 0
 		return nil
 	}
-	v, err := strconv.ParseInt(string(id), 10, 64)
-	if err != nil {
-		v, err = decimalInt(string(id))
-		if err != nil {
-			return errors.New("wire: expected an exact int64")
-		}
+	if v, err := strconv.ParseInt(string(id), 10, 64); err == nil {
+		*n = Int(v)
+		return nil
 	}
-	*n = Int(v)
+	f, err := strconv.ParseFloat(string(id), 64)
+	if err != nil || f != math.Trunc(f) || math.Abs(f) >= 1<<53 {
+		return errors.New("wire: expected an integer")
+	}
+	*n = Int(f)
 	return nil
-}
-
-// decimalInt shifts the decimal point without rounding through float64.
-// Only append zeros after proving the result can fit in 19 decimal digits.
-func decimalInt(s string) (int64, error) {
-	var exp int64
-	if i := strings.IndexAny(s, "eE"); i >= 0 {
-		var err error
-		exp, err = strconv.ParseInt(s[i+1:], 10, 32)
-		if err != nil {
-			return 0, err
-		}
-		s = s[:i]
-	}
-	negative := strings.HasPrefix(s, "-")
-	if negative || strings.HasPrefix(s, "+") {
-		s = s[1:]
-	}
-	whole, frac, _ := strings.Cut(s, ".")
-	digits := whole + frac
-	if digits == "" || strings.Trim(digits, "0123456789") != "" {
-		return 0, strconv.ErrSyntax
-	}
-	digits = strings.TrimLeft(digits, "0")
-	if digits == "" {
-		return 0, nil
-	}
-	significant := strings.TrimRight(digits, "0")
-	width := int64(len(digits)-len(frac)) + exp
-	if width < int64(len(significant)) || width > 19 {
-		return 0, strconv.ErrRange
-	}
-	result := significant + strings.Repeat("0", int(width)-len(significant))
-	if negative {
-		result = "-" + result
-	}
-	return strconv.ParseInt(result, 10, 64)
 }
 
 // NewRequestID returns a request ID in the official plugin's format: <prefix>_<unix millis>_<random hex>.

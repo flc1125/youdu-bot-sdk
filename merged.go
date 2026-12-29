@@ -19,7 +19,7 @@ type MergedMessage struct {
 	Title string
 	// Items preserves the original order, including invalid entries.
 	Items []MergedItem
-	// Truncated reports whether an item, byte or nesting limit was reached
+	// Truncated reports whether the entry or nesting limit was reached
 	// anywhere in this conversation. The full callback remains in [Message.Raw].
 	Truncated bool
 }
@@ -45,17 +45,14 @@ type MergedItem struct {
 }
 
 const (
-	maxMergedItems = 100
-	maxMergedBytes = 256 << 10
+	maxMergedItems = 10_000
 	maxMergedDepth = 3
 )
 
-// Nested conversations share both budgets. Decode the list incrementally
-// so a long list of tiny entries cannot allocate an unbounded item slice.
-type mergeBudget struct {
-	items int
-	bytes int
-}
+// mergeBudget counts entries across nested conversations. Decoding the list
+// incrementally keeps millions of tiny entries in one frame from allocating
+// hundreds of megabytes.
+type mergeBudget struct{ items int }
 
 func (b *mergeBudget) parse(d *wire.Decoded, depth int) *MergedMessage {
 	out := &MergedMessage{Title: d.Title}
@@ -91,19 +88,10 @@ func (b *mergeBudget) item(raw json.RawMessage, depth int) (MergedItem, bool) {
 		Time:    fromMillis(node.SendTime),
 		Invalid: true,
 	}
-	content := strings.TrimSpace(node.Content)
-	remaining := maxMergedBytes - b.bytes
-	if len(content) > base64.StdEncoding.EncodedLen(remaining) {
-		return item, true
-	}
-	data, err := base64.StdEncoding.DecodeString(content)
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(node.Content))
 	if err != nil {
 		return item, false
 	}
-	if len(data) > remaining {
-		return item, true
-	}
-	b.bytes += len(data)
 	var d *wire.Decoded
 	if data = entryText(data); json.Unmarshal(data, &d) != nil || d == nil {
 		return item, false

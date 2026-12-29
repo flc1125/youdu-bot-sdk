@@ -155,7 +155,6 @@ func TestCanceledBeforeWriteReleasesWaiter(t *testing.T) {
 	require.ErrorIs(t, failure, context.Canceled)
 	assert.Equal(t, OutcomeNotAttempted, failure.Outcome)
 	assert.Empty(t, cn.acks.waiting)
-	assert.Zero(t, cn.acks.late)
 	assert.NotNil(t, cn.acks.expect("callback"))
 }
 

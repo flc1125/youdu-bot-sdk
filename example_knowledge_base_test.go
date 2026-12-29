@@ -42,7 +42,7 @@ func ExampleIncoming_KnowledgeBase() {
 
 func replyWithHandbookTitle(ctx context.Context, in *youdubot.Incoming, docID string) error {
 	m := in.Message
-	if _, direct := in.DirectPeer(); !direct || m.Type != youdubot.MessageText || m.Text != "/handbook" {
+	if _, direct := in.DirectPeer(); !direct || !in.CanReply() || m.Type != youdubot.MessageText || m.Text != "/handbook" {
 		return nil
 	}
 	// Keep this reader scoped to the original sender and this request.

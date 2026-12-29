@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -45,7 +46,16 @@ func (c *Client) request(ctx context.Context, cmd, reqID string, body wire.Outbo
 		if err := ctx.Err(); err != nil {
 			return DeliveryResult{}, err
 		}
-		w := cn.acks.expect(reqID)
+		w, busy := cn.acks.register(reqID)
+		if busy != nil {
+			select {
+			case <-ctx.Done():
+				return DeliveryResult{}, ctx.Err()
+			case <-cn.ctx.Done():
+			case <-busy:
+			}
+			continue
+		}
 		if w == nil {
 			cn.close(errors.New("youdubot: pending reply ACKs require a new connection"))
 			continue
@@ -65,9 +75,9 @@ func (cn *conn) roundTrip(ctx context.Context, cmd string, w *ackWaiter, body wi
 	result := DeliveryResult{Command: cmd, RequestID: w.reqID}
 	req := wire.Request{Cmd: cmd, Headers: wire.Headers{ReqID: w.reqID, Token: cn.token}, Body: body}
 	if err := wsjson.Write(ctx, cn.ws, req); err != nil {
-		f, _ := cn.acks.abandon(w, false)
 		err = deliveryUnknown(cmd, err)
 		cn.close(err)
+		f, _ := cn.acks.abandon(w, false)
 		if f != nil {
 			return result.acknowledged(*f)
 		}
@@ -198,7 +208,7 @@ func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher, h Handlers) error
 	case wire.CmdMessage:
 		m, dispatchKey, err := parseMessage(f, cn.gid)
 		if err != nil {
-			c.log.Warn("youdubot: ignored malformed callback", "error", err)
+			c.log.write(slog.LevelWarn, "youdubot: ignored malformed callback", "cmd", f.Cmd)
 			return nil
 		}
 		in := &Incoming{
@@ -211,10 +221,10 @@ func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher, h Handlers) error
 	case wire.CmdEvent:
 		e, err := parseEvent(f)
 		if err != nil {
-			c.log.Warn("youdubot: ignored malformed callback", "error", err)
+			c.log.write(slog.LevelWarn, "youdubot: ignored malformed callback", "cmd", f.Cmd)
 			return nil
 		}
-		if !d.submit(e.Chat, func(ctx context.Context) { h.Event(ctx, e) }) {
+		if !d.submit(e.dispatchKey(), func(ctx context.Context) { h.Event(ctx, e) }) {
 			c.dropped(f.Cmd)
 		}
 	default:
@@ -240,7 +250,7 @@ func (c *Client) readFrame(ctx context.Context, ws *websocket.Conn, h Handlers) 
 		}
 		var f wire.Frame
 		if err := json.Unmarshal(data, &f); err != nil {
-			c.log.Warn("youdubot: ignored malformed frame", "error", err)
+			c.log.write(slog.LevelWarn, "youdubot: ignored malformed frame")
 			continue
 		}
 		// Ignore unregistered callbacks before they can fill either queue,

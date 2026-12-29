@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"net/url"
@@ -102,7 +103,13 @@ func kbList[T any](pages iter.Seq2[[]T, error]) ([]T, error) {
 		if err != nil {
 			return nil, err
 		}
-		records = append(records, page...)
+		// kbPages allocates an independent slice for every page. Take
+		// ownership of the first nonempty one and preserve nil for empty lists.
+		if records == nil && len(page) != 0 {
+			records = page
+		} else {
+			records = append(records, page...)
+		}
 	}
 	return records, nil
 }
@@ -114,7 +121,7 @@ func kbPages[T any](ctx context.Context, k *KnowledgeBase, path string, flat boo
 			args["flat"] = true
 		}
 		seen := make(map[string]bool)
-		remaining := maxQueryBytes
+		remaining, cursorBytes := maxQueryBytes, maxQueryBytes
 		for range 100 {
 			if err := ctx.Err(); err != nil {
 				yield(nil, err)
@@ -148,10 +155,15 @@ func kbPages[T any](ctx context.Context, k *KnowledgeBase, path string, flat boo
 			if !yield(records, nil) || cursor == "" {
 				return
 			}
+			cursorBytes -= len(cursor)
+			if cursorBytes < 0 {
+				yield(nil, ErrPaginationLimit)
+				return
+			}
 			seen[cursor] = true
 			args["cursor"] = cursor
 		}
-		yield(nil, errors.New("youdubot: knowledge base listing exceeded 100 pages"))
+		yield(nil, fmt.Errorf("%w: knowledge base listing exceeded 100 pages", ErrPaginationLimit))
 	}
 }
 
@@ -204,7 +216,7 @@ func documentError(err error) bool {
 		return false
 	}
 	q, ok := errors.AsType[*QueryError](err)
-	return ok && (q.Code == 70007 || q.Code == 70004 && q.HTTPStatus == http.StatusInternalServerError)
+	return ok && (q.Code == CodeResourceNotFound || q.Code == CodeAccessDenied && q.HTTPStatus == http.StatusInternalServerError)
 }
 
 // ReadDocuments reads 1 to 200 current documents in order. Per-document

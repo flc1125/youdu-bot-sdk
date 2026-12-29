@@ -2,7 +2,6 @@ package youdubot
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -96,7 +95,7 @@ func TestOperationsDuringConnectionChanges(t *testing.T) {
 func TestLegacyCallbackOrder(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		d := newDispatcher(t.Context(), 6, 6, slog.New(slog.DiscardHandler))
+		d := newDispatcher(t.Context(), 6, 6, nil)
 		release := make(chan struct{})
 		seen := make(chan string, 6)
 		h := Handlers{

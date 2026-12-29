@@ -31,7 +31,7 @@ type Client struct {
 	cfg     config
 	http    *http.Client
 	queries queryAuth
-	log     *slog.Logger
+	log     logQueue
 	backoff func(attempt int) time.Duration
 
 	mu      sync.Mutex
@@ -105,8 +105,6 @@ func New(baseURL, botID, secret string, opts ...Option) (*Client, error) {
 			// Never forward media or V5 credentials to a redirect target.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		queries: queryAuth{gate: make(chan struct{}, 1)},
-		log:     cfg.logger,
 		backoff: retryDelay,
 		changed: make(chan struct{}),
 	}, nil
@@ -195,7 +193,7 @@ func (c *Client) dropped(cmd string) {
 	c.mu.Lock()
 	c.status.Dropped++
 	c.mu.Unlock()
-	c.log.Warn("youdubot: inbound queue is full, callback dropped", "cmd", cmd)
+	c.log.write(slog.LevelWarn, "youdubot: inbound queue is full, callback dropped", "cmd", cmd)
 }
 
 // identity is the authentication result kept across connections for reconnect.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -70,11 +71,13 @@ func (c *Client) Start(ctx context.Context, h Handlers) (*Run, error) {
 	// without a value reports startup failure only after shutdown is complete.
 	ready := make(chan struct{}, 1)
 	go func() {
+		c.log = startLogging(ctx, c.cfg.logger)
 		d := newDispatcher(ctx, c.cfg.maxConcurrency, c.cfg.queueSize, c.log)
 		run.err = c.loop(ctx, h, d, ready)
 		c.stop(run.err)
 		cancel()
 		d.wait()
+		c.log = nil
 		c.http.CloseIdleConnections()
 		close(run.done)
 		close(ready)
@@ -133,7 +136,7 @@ func (c *Client) loop(ctx context.Context, h Handlers, d *dispatcher, ready chan
 				ready <- struct{}{}
 				ready = nil
 			}
-			c.log.Info("youdubot: authenticated", "bot_gid", cn.gid)
+			c.log.write(slog.LevelInfo, "youdubot: authenticated", "bot_gid", cn.gid)
 			connectedAt := time.Now()
 			err = c.serve(cn, early, d, h)
 			if time.Since(connectedAt) >= stableSession {
@@ -154,7 +157,7 @@ func (c *Client) loop(ctx context.Context, h Handlers, d *dispatcher, ready chan
 		}
 		delay := c.backoff(attempt)
 		attempt = min(attempt+1, fastRetries)
-		c.log.Warn("youdubot: disconnected", "error", err, "retry_in", delay)
+		c.log.write(slog.LevelWarn, "youdubot: disconnected", "error", err, "retry_in", delay)
 		if err := c.waitRetry(connectCtx, delay); err != nil {
 			return err
 		}

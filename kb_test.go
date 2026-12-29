@@ -285,6 +285,7 @@ func TestDocumentPageLimits(t *testing.T) {
 			for page, err := range reader.DocumentPages(h.ctx, "w") {
 				if err != nil {
 					assert.ErrorContains(t, err, "100 pages")
+					assert.ErrorIs(t, err, youdubot.ErrPaginationLimit)
 					assert.Nil(t, page)
 					failures++
 					continue

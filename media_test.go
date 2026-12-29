@@ -76,6 +76,9 @@ func TestUploadResponseErrors(t *testing.T) {
 	}{
 		{name: "HTTP error", status: http.StatusServiceUnavailable, response: "private server diagnostics\n", want: "503"},
 		{name: "malformed response", status: http.StatusOK, response: `{"data":`, want: "decode upload response"},
+		{name: "second object", status: 200, response: `{"mediaId":"ok"} {"errCode":403}`, want: "decode upload response"},
+		{name: "trailing garbage", status: 200, response: `{"mediaId":"ok"} x`, want: "decode upload response"},
+		{name: "oversized", status: 200, response: `{"mediaId":"ok"}` + strings.Repeat(" ", 1<<20), want: "decode upload response"},
 		{name: "missing media ID", status: http.StatusOK, response: `{"errCode":0}`, want: "upload response has no mediaId"},
 		{
 			name: "protocol error", status: http.StatusOK,
@@ -316,6 +319,7 @@ func TestMediaCancellationDuringRequest(t *testing.T) {
 			err := receive(t, h.ctx, result)
 			require.ErrorIs(t, err, context.Canceled)
 			assert.ErrorContains(t, err, "youdubot: "+operation)
+			assert.NotContains(t, err.Error(), "file-1")
 		})
 	}
 }

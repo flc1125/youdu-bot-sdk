@@ -78,6 +78,8 @@ func TestReplyFallback(t *testing.T) {
 				{name: "permission", code: 403},
 				{name: "other", code: 1500},
 				{name: "unknown chat", code: 1202, raw: `{"chatType":"channel","chatId":"42"}`},
+				{name: "no single sender", code: 1202, raw: `{"chatType":"single","chatId":"42"}`},
+				{name: "conflicting peer", code: 1202, raw: `{"chatType":"single","chatId":"42","from":{"userId":"43"}}`},
 				{name: "missing type", code: 1202, raw: `{"chatId":"42"}`},
 				{name: "missing id", code: 1202, raw: `{"chatType":"single","from":{"userId":"42"}}`},
 				{name: "zero id", code: 1202, raw: `{"chatType":"group","chatId":0}`},
@@ -156,7 +158,7 @@ func (tc fallbackCase) serve(s fakeSocket, chat youdubot.Chat, cancel context.Ca
 
 func checkFallback(t *testing.T, chat youdubot.Chat, tc fallbackCase) {
 	t.Helper()
-	data, err := json.Marshal(map[string]any{"chatType": chat.Type, "chatId": chat.ID})
+	data, err := json.Marshal(map[string]any{"chatType": chat.Type, "chatId": chat.ID, "from": map[string]string{"userId": chat.ID}})
 	require.NoError(t, err)
 	if tc.raw == "" {
 		tc.raw = string(data)

@@ -51,6 +51,13 @@ func TestInvalidMessageContent(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestDeliveryLabels(t *testing.T) {
+	t.Parallel()
+	for i, label := range []string{"not_attempted", "unknown", "rejected", "accepted", "DeliveryOutcome(4)"} {
+		assert.Equal(t, label, youdubot.DeliveryOutcome(i).String())
+	}
+}
+
 func TestDeliveryOutcome(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

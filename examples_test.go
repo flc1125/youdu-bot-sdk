@@ -153,6 +153,19 @@ func TestExampleDocumentPages(t *testing.T) {
 	assert.EqualValues(t, 4, calls.Load())
 }
 
+func TestHandbookWithoutRequestID(t *testing.T) {
+	t.Parallel()
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("", `{"chatType":"single","chatId":"42","from":{"userId":"42"},"text":{"content":"/handbook"}}`) {
+			s.confirmBarrier()
+		}
+	}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected query without reply context") })
+	rec := newRecorder()
+	h := start(t, server, rec.handlers())
+	require.NoError(t, replyWithHandbookTitle(h.ctx, receive(t, h.ctx, rec.messages), "guide"))
+	h.sendBarrier(t)
+}
+
 func TestExampleKnowledgeBaseEdited(t *testing.T) {
 	t.Parallel()
 	const direct = `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`

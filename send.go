@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
@@ -22,6 +23,22 @@ const (
 	// Accepted means the server accepted this request, regardless of read status.
 	Accepted
 )
+
+// String returns a stable label for logging a delivery outcome.
+func (o DeliveryOutcome) String() string {
+	switch o {
+	case NotAttempted:
+		return "not_attempted"
+	case Unknown:
+		return "unknown"
+	case Rejected:
+		return "rejected"
+	case Accepted:
+		return "accepted"
+	default:
+		return fmt.Sprintf("DeliveryOutcome(%d)", o)
+	}
+}
 
 // DeliveryResult describes one send or reply attempt. The zero value means
 // no write was attempted. A successful ACK confirms server acceptance only.

@@ -3,6 +3,7 @@ package youdubot
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -42,22 +43,25 @@ type Event struct {
 }
 
 func parseEvent(f wire.Frame) (*Event, error) {
-	var body wire.Event
+	var body *wire.Event
 	if err := json.Unmarshal(f.Body, &body); err != nil {
 		return nil, fmt.Errorf("youdubot: decode event callback: %w", err)
+	}
+	if body == nil {
+		return nil, errors.New("youdubot: null event callback")
 	}
 	e := &Event{
 		Version: int64(body.Version),
 		Time:    fromMillis(cmp.Or(body.CreateTime, body.CreateTimeSnake)),
 		Type:    normalizeEventType(cmp.Or(body.EventType, body.EventTypeSnake)),
-		Chat:    Chat{ID: string(cmp.Or(body.SessionID, body.SessionIDSnake)), Type: ChatSingle},
+		Chat:    Chat{ID: string(cmp.Or(body.SessionID, body.SessionIDSnake))},
 		Raw:     f.Body,
 	}
 	if data := body.Data; data != nil {
 		switch strings.ToLower(data.Type) {
 		case "group":
 			e.Chat.Type = ChatGroup
-		case "single", "direct", "":
+		case "single", "direct":
 			e.Chat.Type = ChatSingle
 		default:
 			e.Chat.Type = ChatType(data.Type)
@@ -68,6 +72,14 @@ func parseEvent(f wire.Frame) (*Event, error) {
 		}
 	}
 	return e, nil
+}
+
+// Keep legacy ordering separate from the event's reported chat type.
+func (e *Event) dispatchKey() Chat {
+	if e.Chat.Type == ChatUnknown {
+		return SingleChat(e.Chat.ID)
+	}
+	return e.Chat
 }
 
 // normalizeEventType rewrites spellings such as sessionUpdated and session-update as session_update.

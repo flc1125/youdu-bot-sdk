@@ -51,7 +51,7 @@ func serve(ctx context.Context, client *youdubot.Client) error {
 
 func echo(ctx context.Context, in *youdubot.Incoming) {
 	m := in.Message
-	if m.Type == youdubot.MessageRevoke {
+	if !in.CanReply() || m.Type == youdubot.MessageRevoke {
 		return
 	}
 	if _, direct := in.DirectPeer(); !direct && !m.Mentioned {
@@ -61,6 +61,8 @@ func echo(ctx context.Context, in *youdubot.Incoming) {
 	if m.Text != "" {
 		reply = youdubot.Text("Got it: " + m.Text)
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	if _, err := in.Reply(ctx, reply); err != nil {
 		slog.WarnContext(ctx, "reply failed", "error", err, "msg_id", m.ID)
 	}

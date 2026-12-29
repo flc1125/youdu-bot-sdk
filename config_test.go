@@ -8,6 +8,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestConfigPrivacyAndUploadLimit(t *testing.T) {
+	t.Parallel()
+	for _, addr := range []string{"https://host?token=private-marker", "https://private-marker@host", "private-marker.test:99999"} {
+		_, err := New(addr, "bot", "secret")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "private-marker")
+	}
+	cfg, err := newConfig("test", "bot", "secret", nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, 8<<20, cfg.uploadBufferLimit)
+	cfg, err = newConfig("test", "bot", "secret", []Option{WithUploadBufferLimit(0)})
+	require.NoError(t, err)
+	assert.Zero(t, cfg.uploadBufferLimit)
+}
+
 func TestParseBaseURL(t *testing.T) {
 	t.Parallel()
 

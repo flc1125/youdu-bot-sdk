@@ -34,7 +34,8 @@ func ExampleIncoming_Reply() {
 
 func onMessage(ctx context.Context, in *youdubot.Incoming) {
 	m := in.Message
-	if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
+	_, direct := in.DirectPeer()
+	if m.Type == youdubot.MessageRevoke || (!direct && !m.Mentioned) {
 		return
 	}
 	result, err := in.Reply(ctx, youdubot.Text("Got it"))

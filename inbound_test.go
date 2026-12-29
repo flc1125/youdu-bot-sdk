@@ -22,6 +22,11 @@ func replayFixture(t *testing.T, name string) *youdubot.Message {
 
 func replayMessage(t *testing.T, body string) *youdubot.Message {
 	t.Helper()
+	return replayIncoming(t, body).Message
+}
+
+func replayIncoming(t *testing.T, body string) *youdubot.Incoming {
+	t.Helper()
 	require.True(t, json.Valid([]byte(body)))
 	server := newFakeServer(t, func(s fakeSocket) {
 		if _, ok := s.accept(map[string]any{"token": "session", "gid": 6463898}); ok && s.message("cb", body) {
@@ -30,9 +35,9 @@ func replayMessage(t *testing.T, body string) *youdubot.Message {
 	}, nil)
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
-	m := receive(t, h.ctx, rec.messages).Message
-	require.Equal(t, body, string(m.Raw))
-	return m
+	in := receive(t, h.ctx, rec.messages)
+	require.Equal(t, body, string(in.Message.Raw))
+	return in
 }
 
 func TestMixedMedia(t *testing.T) {
@@ -189,7 +194,9 @@ func TestUnknownChatType(t *testing.T) {
 	_, err = h.client.Send(h.ctx, youdubot.GroupChat("known"), youdubot.Text("ok"))
 	require.NoError(t, err)
 	m = replayMessage(t, `{"from":{"userId":"42"},"text":{"content":"legacy"}}`)
-	assert.Equal(t, youdubot.SingleChat("42"), m.Chat)
+	assert.Equal(t, youdubot.Chat{}, m.Chat)
+	m = replayMessage(t, `{"chatId":"42","from":{"userId":42}}`)
+	assert.Equal(t, youdubot.Chat{ID: "42", Type: youdubot.ChatUnknown}, m.Chat)
 	m = replayMessage(t, `{"chatType":"","chatId":"42"}`)
 	assert.Empty(t, m.Chat.Type)
 	m = replayMessage(t, `{"chatType":null,"chatId":"42"}`)

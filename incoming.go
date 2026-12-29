@@ -33,7 +33,18 @@ func (in *Incoming) canReply() bool {
 	return in.bound() && in.reqID != ""
 }
 
-// Never authorize a follow-up send from a legacy default or an edited chat.
+// DirectPeer returns the sender ID only when the original callback explicitly
+// identifies a single chat with that sender. Missing or edited identities,
+// unbound callbacks and replaced messages return an empty ID and false.
+func (in *Incoming) DirectPeer() (string, bool) {
+	if !in.bound() || in.replyChat.Type != ChatSingle || !in.hasReplyChat() ||
+		in.replyChat.ID != in.senderID || in.Message.Sender.UserID != in.senderID {
+		return "", false
+	}
+	return in.senderID, true
+}
+
+// Never authorize a follow-up send from an incomplete or edited chat.
 func (in *Incoming) hasReplyChat() bool {
 	chat := in.replyChat
 	return chat == in.Message.Chat && chat.validate() == nil && chat.ID != "0" && strings.TrimSpace(chat.ID) == chat.ID
@@ -53,10 +64,11 @@ func WithFallback() ReplyOption {
 	return func(o *replyOptions) { o.fallback = true }
 }
 
-// Reply replies to the callback and returns the last attempt's request and
-// acknowledgment details. By default it makes one attempt. [WithFallback]
-// allows one follow-up send. If both fail, a [*FallbackError] holds both
-// errors. An [ErrDeliveryUnknown] outcome means delivery is possible.
+// Reply makes one attempt by default and returns the last attempted write's
+// request and acknowledgment details. [WithFallback] allows one follow-up
+// send. If that send fails before the direct write, the result retains the
+// original rejection. If both operations fail, a [*FallbackError] holds both
+// errors. Check [DeliveryResult.Outcome] before deciding whether to retry.
 //
 // Concurrent replies to one callback are serialized. If a previous reply
 // still has an outstanding acknowledgment, the client reconnects before
@@ -85,12 +97,19 @@ func (in *Incoming) Reply(ctx context.Context, content Content, opts ...ReplyOpt
 	if !options.fallback || !ok || rejected.Code != CodeContextMissing || !in.hasReplyChat() || ctx.Err() != nil {
 		return result, err
 	}
+	return in.sendFallback(ctx, body, result, rejected)
+}
+
+func (in *Incoming) sendFallback(ctx context.Context, body wire.Outbound, reply DeliveryResult, rejected *ProtocolError) (DeliveryResult, error) {
 	sent, err := in.client.send(ctx, in.replyChat, body)
-	sent.FallbackAttempted = sent.Command == wire.CmdSend
 	if err != nil {
-		return sent, &FallbackError{Reply: rejected, Send: err}
+		err = &FallbackError{Reply: rejected, Send: err}
 	}
-	return sent, nil
+	if sent.Outcome() == NotAttempted {
+		return reply, err
+	}
+	sent.FallbackAttempted = true
+	return sent, err
 }
 
 func (in *Incoming) lockReply(ctx context.Context) error {

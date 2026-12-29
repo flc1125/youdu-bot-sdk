@@ -13,11 +13,16 @@ import (
 
 func startKB(t *testing.T, next http.HandlerFunc) (harness, *youdubot.KnowledgeBase) {
 	t.Helper()
+	return startKBWithHTTP(t, queryHandler(t, next))
+}
+
+func startKBWithHTTP(t *testing.T, handler http.HandlerFunc) (harness, *youdubot.KnowledgeBase) {
+	t.Helper()
 	server := newFakeServer(t, func(s fakeSocket) {
 		if _, ok := s.accept(map[string]any{"token": "socket-session", "ownerGid": 88}); ok && s.message("callback", textMessage) {
 			s.drain()
 		}
-	}, queryHandler(t, next))
+	}, handler)
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
 	reader, err := receive(t, h.ctx, rec.messages).KnowledgeBase()
@@ -122,18 +127,79 @@ func TestReadDocumentVersions(t *testing.T) {
 	assert.Equal(t, "# Previous", old.Markdown)
 	assert.Equal(t, "v1", old.VersionID)
 	assert.NotEqual(t, current.Markdown, old.Markdown)
-	results, err := reader.ReadDocuments(h.ctx, []string{"missing", "d", "forbidden"})
+	results, err := reader.ReadDocuments(h.ctx, []string{"missing", "forbidden", "d"})
 	require.NoError(t, err)
 	require.Len(t, results, 3)
-	assert.Equal(t, "d", results[1].DocID)
-	assert.NoError(t, results[1].Err)
-	assert.Equal(t, current, results[1].Document)
-	for i, code := range map[int]int{0: 70007, 2: 70004} {
+	assert.Equal(t, "missing", results[0].DocID)
+	assert.Equal(t, "forbidden", results[1].DocID)
+	assert.Equal(t, "d", results[2].DocID)
+	assert.NoError(t, results[2].Err)
+	assert.Equal(t, current, results[2].Document)
+	for i, code := range []int{70007, 70004} {
 		var q *youdubot.QueryError
 		require.ErrorAs(t, results[i].Err, &q)
 		assert.Equal(t, code, q.Code)
 		assert.NotContains(t, q.Error(), "private")
 		assert.Empty(t, results[i].Document)
+	}
+}
+
+func TestReadDocumentsAuthFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refresh bool
+		status  int
+		code    int
+	}{
+		{"initial denial", false, 500, 70004},
+		{"initial missing", false, 200, 70007},
+		{"refresh denial", true, 500, 70004},
+		{"refresh missing", true, 200, 70007},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tokens, docs atomic.Int32
+			h, reader := startKBWithHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/cgi/v5/token" {
+					assertTokenRequest(t, r)
+					if tokens.Add(1) == 1 && tc.refresh {
+						queryReply(t, w, 200, 0, `{"access_token":"old"}`)
+						return
+					}
+					queryReply(t, w, tc.status, tc.code, `{"content":"private"}`)
+					return
+				}
+				assert.Equal(t, "Bearer old", r.Header.Get("xy-authorization"))
+				switch docs.Add(1) {
+				case 1:
+					assert.Equal(t, "/cgi/v5/kb/docs/d1/content", r.URL.Path)
+					queryReply(t, w, 200, 0, `{"content":"first"}`)
+				case 2:
+					assert.Equal(t, "/cgi/v5/kb/docs/d2/content", r.URL.Path)
+					queryReply(t, w, 401, 70003, `{}`)
+				default:
+					t.Error("unexpected document read after failed refresh")
+				}
+			})
+			results, err := reader.ReadDocuments(h.ctx, []string{"d1", "d2", "d3"})
+			if tc.refresh {
+				assert.EqualValues(t, 2, tokens.Load())
+				assert.EqualValues(t, 2, docs.Load())
+				require.Len(t, results, 1)
+				assert.Equal(t, "d1", results[0].DocID)
+				assert.NoError(t, results[0].Err)
+				assert.Equal(t, "first", results[0].Document.Markdown)
+			} else {
+				assert.EqualValues(t, 1, tokens.Load())
+				assert.Zero(t, docs.Load())
+				assert.Empty(t, results)
+			}
+			var failure *youdubot.QueryError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tc.status, failure.HTTPStatus)
+			assert.Equal(t, tc.code, failure.Code)
+			assert.NotContains(t, err.Error(), "private")
+		})
 	}
 }
 
@@ -157,7 +223,8 @@ func TestKnowledgeBaseDenied(t *testing.T) {
 	check(reader.ListVersions(h.ctx, "d"))
 	check(reader.ReadDocument(h.ctx, "d"))
 	check(reader.ReadVersion(h.ctx, "d", "v"))
-	assert.EqualValues(t, 5, calls.Load())
+	check(reader.ReadDocuments(h.ctx, []string{"d", "next"}))
+	assert.EqualValues(t, 6, calls.Load())
 	for _, id := range []string{"", ".", "..", "/a", "a/b", "a\\b", "file\n", " a"} {
 		_, err := reader.ListDocuments(h.ctx, id)
 		assert.Error(t, err)
@@ -170,7 +237,7 @@ func TestKnowledgeBaseDenied(t *testing.T) {
 		_, err = reader.ReadDocuments(h.ctx, []string{"d", id})
 		assert.Error(t, err)
 	}
-	assert.EqualValues(t, 5, calls.Load())
+	assert.EqualValues(t, 6, calls.Load())
 }
 
 func TestKnowledgeBaseFailures(t *testing.T) {

@@ -135,6 +135,7 @@ func checkTextParts(t *testing.T, name string) {
 		require.True(t, ok)
 		assert.Equal(t, 403, perr.Code)
 	case "timeout":
+		assert.Equal(t, youdubot.Unknown, progress.FailedDelivery.Outcome())
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	case "cancel":

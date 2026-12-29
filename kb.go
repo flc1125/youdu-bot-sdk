@@ -172,13 +172,17 @@ func (k *KnowledgeBase) read(ctx context.Context, path, docID, versionID string)
 }
 
 func documentError(err error) bool {
+	if _, ok := errors.AsType[*tokenExchangeError](err); ok {
+		return false
+	}
 	q, ok := errors.AsType[*QueryError](err)
 	return ok && (q.Code == 70007 || q.Code == 70004 && q.HTTPStatus == http.StatusInternalServerError)
 }
 
 // ReadDocuments reads 1 to 200 current documents in order. Per-document
-// denials and missing documents are reported in each result. A batch-wide
-// failure stops further requests and returns the completed prefix and error.
+// denials and missing documents are reported in each result. Token exchange
+// failures, including refresh failures, and other batch-wide errors stop
+// further requests and return the completed prefix and error.
 func (k *KnowledgeBase) ReadDocuments(ctx context.Context, docIDs []string) ([]kb.ReadResult, error) {
 	if len(docIDs) == 0 || len(docIDs) > 200 {
 		return nil, errors.New("youdubot: expected 1 to 200 document IDs")

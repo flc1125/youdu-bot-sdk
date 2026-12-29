@@ -19,7 +19,7 @@ func callback(body string) wire.Frame {
 func TestParseTextMessage(t *testing.T) {
 	t.Parallel()
 
-	m, route, err := parseMessage(callback(`{
+	m, dispatchKey, err := parseMessage(callback(`{
 		"msgId":"m-1","chatType":"group","chatId":"{g}","msgType":"text","createTime":1760000000000,
 		"from":{"userId":9007199254740993,"account":"demo","name":"Test User"},
 		"text":{"content":"hello"},"raw":{"decoded":{"atUser":[71]}}}`), "71")
@@ -31,18 +31,19 @@ func TestParseTextMessage(t *testing.T) {
 	assert.Equal(t, "hello", m.Text)
 	assert.True(t, m.Mentioned)
 	assert.Equal(t, time.UnixMilli(1760000000000), m.Time)
-	assert.Equal(t, m.Chat, route)
+	assert.Equal(t, m.Chat, dispatchKey)
 }
 
 func TestParseMediaMessage(t *testing.T) {
 	t.Parallel()
 
-	m, _, err := parseMessage(callback(`{
+	m, dispatchKey, err := parseMessage(callback(`{
 		"msgId":"m-2","chatType":"single","msgType":"image","from":{"userId":"42"},
 		"media":[{"mediaId":"img-1","name":"a.png","size":"2048","width":10,"height":20},{"name":"no-id"}]}`), "")
 	require.NoError(t, err)
 	assert.Equal(t, MessageImage, m.Type)
-	assert.Equal(t, SingleChat("42"), m.Chat, "single chats without chatId use the sender ID")
+	assert.Equal(t, Chat{Type: ChatSingle}, m.Chat, "a sender ID must not replace a missing chat ID")
+	assert.Equal(t, SingleChat("42"), dispatchKey, "only callback ordering retains the legacy default")
 	assert.Equal(t, []Media{{Kind: MediaImage, ID: "img-1", Name: "a.png", Size: 2048, Width: 10, Height: 20}}, m.Media)
 
 	m, _, err = parseMessage(callback(`{"chatId":"42","file":{"mediaId":"f-1","name":"r.pdf"}}`), "")

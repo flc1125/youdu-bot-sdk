@@ -168,16 +168,16 @@ func (c *Client) receive(cn *conn, early []wire.Frame, d *dispatcher, h Handlers
 func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher, h Handlers) error {
 	switch f.Cmd {
 	case wire.CmdMessage:
-		m, route, err := parseMessage(f, cn.gid)
+		m, dispatchKey, err := parseMessage(f, cn.gid)
 		if err != nil {
 			c.log.Warn("youdubot: ignored malformed callback", "error", err)
 			return nil
 		}
 		in := &Incoming{
 			Message: m, original: m, client: c, reqID: f.Headers.ReqID,
-			senderID: m.Sender.UserID, replyChat: route, replying: make(chan struct{}, 1),
+			senderID: m.Sender.UserID, replyChat: m.Chat, replying: make(chan struct{}, 1),
 		}
-		if !d.submit(m.Chat, func(ctx context.Context) { h.Message(ctx, in) }) {
+		if !d.submit(dispatchKey, func(ctx context.Context) { h.Message(ctx, in) }) {
 			c.dropped(f.Cmd)
 		}
 	case wire.CmdEvent:

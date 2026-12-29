@@ -2,6 +2,7 @@ package youdubot_test
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -36,6 +37,9 @@ func notify(ctx context.Context, client *youdubot.Client, to youdubot.Chat) erro
 
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err = client.Send(sendCtx, to, youdubot.Text("Task complete"))
+	result, err := client.Send(sendCtx, to, youdubot.Text("Task complete"))
+	if result.Outcome() == youdubot.Unknown {
+		return fmt.Errorf("check delivery of request %s before retrying: %w", result.RequestID, err)
+	}
 	return err
 }

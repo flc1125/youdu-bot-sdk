@@ -22,7 +22,8 @@ Use `in.Message` for business logic and storage. Use `in.Reply` inside the callb
 ```go
 func onMessage(ctx context.Context, in *youdubot.Incoming) {
 	m := in.Message
-	if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
+	_, direct := in.DirectPeer()
+	if m.Type == youdubot.MessageRevoke || (!direct && !m.Mentioned) {
 		return
 	}
 	result, err := in.Reply(ctx, youdubot.Text("Got it"))
@@ -43,7 +44,7 @@ Both calls return `(youdubot.DeliveryResult, error)`. To keep existing error han
 | `err := client.Send(ctx, to, content)` | `_, err := client.Send(ctx, to, content)` |
 | `err := client.Reply(ctx, m, content)` | `_, err := in.Reply(ctx, content)` |
 
-When the error matches `ErrDeliveryUnknown`, the server may have received the message. Keep the result's `RequestID` to investigate before retrying. Replies to one callback reuse that ID. Use [message identifiers](README.md#delivery-semantics-and-errors) for deduplication.
+Check [`result.Outcome()`](README.md#delivery-results-and-expired-replies) before inspecting the error. A session-level `*ProtocolError` can accompany `ErrDeliveryUnknown` when another request was rejected. Only `Rejected` confirms a rejection of this request. For `Unknown`, keep `RequestID` to investigate before retrying. Replies to one callback reuse that ID. Use [message identifiers](README.md#delivery-semantics-and-errors) for deduplication.
 
 Update interfaces, method values and mocks to match the new signatures. Compile-time checks can catch drift in your application.
 
@@ -78,7 +79,7 @@ Some commits after v0.2.0 provided additional methods. If your code uses them, a
 | `client.ReplyTextParts(ctx, m, text, limit)` | `in.ReplyTextParts(ctx, text, limit)` |
 | `client.KnowledgeBase(m)` | `in.KnowledgeBase()` |
 
-- **Fallback** applies to one reply. Only a `1202` rejection and an explicit, unchanged chat route allow a direct send. Check `FallbackAttempted` even on failure. A `*FallbackError` exposes both errors.
+- **Fallback** applies to one reply. Only a `1202` rejection and an explicit, unchanged chat route allow a direct send. A failure before the direct write now preserves the reply's `1202` result with `FallbackAttempted == false`. Once a direct write is attempted, the result describes that send. A `*FallbackError` exposes both errors.
 - **Long text** still requires `client.SendTextParts` or `in.ReplyTextParts`. Inspect `Confirmed`, `FailedPart` and `FailedDelivery` before attempting to resume. Only multipart replies require a direct route. Use named fields in result literals to accommodate the added fields.
 - **Knowledge base access** stays bound to the original sender. Keep the reader within that request. Replacing the message pointer or reconstructing an `Incoming` from JSON loses reply and knowledge base access. See the [direct-message document example](example_knowledge_base_test.go).
 
@@ -90,10 +91,19 @@ Go's `encoding/json` now ignores `Message.Raw`, `Event.Raw`, the `Raw` fields on
 
 Use `errors.AsType` to inspect errors. For `*youdubot.ProtocolError`, branch on `Code` and `Command`. The error string omits the server's diagnostic message. Non-200 media responses return `*youdubot.MediaHTTPError` with `Operation` and `HTTPStatus`. The SDK discards the response body and status text.
 
+### Verify direct messages
+
+Message callbacks no longer infer a single chat from a missing `chatType` or fill a missing `chatId` from the sender. The missing values are `ChatUnknown` and `""`. Unfamiliar type strings are preserved. The SDK retains legacy defaults only for callback ordering. Session events keep their previous behavior.
+
+For direct-only commands, replace `m.Chat.Type == youdubot.ChatSingle` with `peer, ok := in.DirectPeer()` and proceed only when `ok` is true. Use `m.Sender` for display. Stored messages cannot establish the original callback identity. A callback with a request ID can still use `in.Reply` even if the route is incomplete. A direct send requires a valid destination.
+
+### Check batch and document errors
+
+`ReadDocuments` now stops the batch when token acquisition or refresh fails. Check the returned error even when the result slice is nonempty. If refresh fails on the second document, only the first result is returned. Inspect each completed item's `Err` for a missing or denied document. Use `errors.AsType[*youdubot.QueryError](err)` to read a wrapped V5 status and code.
+
 ### Check message handling and uploads
 
 - Skip `MessageRevoke` before replying. Revocations, including native codes 20 and 31, clear message content and mentions. Forwarded revocations retain their position with `Revoked` set. The original `Raw` can still contain revoked content.
-- Handle unknown chat types explicitly. An omitted type still defaults to a single chat for display. An unsupported type fails validation for direct sends.
 - Attachment parsing uses the first source with valid media IDs in this order — the media list, named media nodes, then inline elements. Matching IDs fill missing metadata. Files with distinct IDs can share a name.
 - Validate outgoing text as nonblank UTF-8. Invalid input fails before any part is sent. Nil options, content and upload readers return errors.
 - A seekable upload fails if the SDK cannot restore the original offset after checking length. For an unknown length, `WithUploadBufferLimit` can cap buffering. The default leaves it unlimited.

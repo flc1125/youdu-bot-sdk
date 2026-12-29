@@ -96,8 +96,10 @@ func TestServeEchoesDirectAndMentionedMessages(t *testing.T) {
 			{id: "ignored", body: `{"chatType":"group","chatId":"g","text":{"content":"skip"}}`},
 			{id: "revoked", body: `{"chatType":"group","chatId":"g","msgType":"revoke","raw":{"decoded":{"atUser":[71]}}}`},
 			{id: "mentioned", body: `{"chatType":"group","chatId":"g","text":{"content":"hello"},"raw":{"decoded":{"atUser":["71"]}}}`, reply: "Got it: hello"},
-			{id: "direct-revoke", body: `{"chatType":"single","chatId":"u","text":{"content":"skip"},"raw":{"decoded":{"msgType":31}}}`},
-			{id: "direct", body: `{"msgId":"m-1","chatType":"single","chatId":"u","file":{"mediaId":"f-1"}}`, reply: "Got it", code: 403},
+			{id: "direct-revoke", body: `{"chatType":"single","chatId":"u","from":{"userId":"u"},"text":{"content":"skip"},"raw":{"decoded":{"msgType":31}}}`},
+			{id: "missing-chat", body: `{"from":{"userId":"u"},"text":{"content":"skip"}}`},
+			{id: "unmatched", body: `{"chatType":"single","chatId":"u","from":{"userId":"other"}}`},
+			{id: "direct", body: `{"msgId":"m-1","chatType":"single","chatId":"u","from":{"userId":"u"},"file":{"mediaId":"f-1"}}`, reply: "Got it", code: 403},
 		} {
 			frame := wire.Request{Cmd: wire.CmdMessage, Headers: wire.Headers{ReqID: message.id}, Body: json.RawMessage(message.body)}
 			if !assert.NoError(t, wsjson.Write(socketCtx, ws, frame)) {

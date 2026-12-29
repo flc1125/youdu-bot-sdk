@@ -2,6 +2,7 @@ package youdubot_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -23,8 +24,10 @@ func TestExampleReply(t *testing.T) {
 		if _, ok := s.accept(map[string]any{"token": "session", "gid": "71"}); !ok ||
 			!s.message("ignored", `{"chatType":"group","chatId":"{group}","text":{"content":"hello"}}`) ||
 			!s.message("mention", textMessage) ||
-			!s.message("revoked", `{"chatType":"single","chatId":"42","msgType":"revoke"}`) ||
-			!s.message("direct", `{"chatType":"single","chatId":"42","text":{"content":"hello"}}`) {
+			!s.message("revoked", `{"chatType":"single","chatId":"42","from":{"userId":42},"msgType":"revoke"}`) ||
+			!s.message("ambiguous", `{"from":{"userId":42},"text":{"content":"hello"}}`) ||
+			!s.message("unmatched", `{"chatType":"single","chatId":"42","from":{"userId":43}}`) ||
+			!s.message("direct", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"hello"}}`) {
 			return
 		}
 		ids := make([]string, 0, 2)
@@ -42,7 +45,7 @@ func TestExampleReply(t *testing.T) {
 	}, nil)
 	rec := newRecorder()
 	h := start(t, server, rec.handlers())
-	for range 4 {
+	for range 6 {
 		onMessage(h.ctx, receive(t, h.ctx, rec.messages))
 	}
 	h.sendBarrier(t)
@@ -76,6 +79,23 @@ func TestExampleNotify(t *testing.T) {
 	}
 }
 
+func TestExampleNotifyUnknown(t *testing.T) {
+	t.Parallel()
+	sent := make(chan string, 1)
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok {
+			if f, ok := s.read(); ok {
+				sent <- f.Headers.ReqID // Disconnect without acknowledging the notification.
+			}
+		}
+	}, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := notify(ctx, newClient(t, server), youdubot.SingleChat("42"))
+	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+	assert.ErrorContains(t, err, receive(t, ctx, sent))
+}
+
 func TestExampleEventsOnly(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
@@ -95,6 +115,26 @@ func TestExampleEventsOnly(t *testing.T) {
 	assert.NotContains(t, output.String(), "private")
 }
 
+func TestExampleKnowledgeBaseEdited(t *testing.T) {
+	t.Parallel()
+	const direct = `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); ok && s.message("cb", direct) {
+			s.confirmBarrier()
+		}
+	}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected query for edited callback") })
+	rec := newRecorder()
+	h := start(t, server, rec.handlers())
+	in := receive(t, h.ctx, rec.messages)
+	in.Message.Chat.ID = "43"
+	require.NoError(t, replyWithHandbookTitle(h.ctx, in, "guide"))
+	in.Message.Sender.UserID = "43"
+	require.NoError(t, replyWithHandbookTitle(h.ctx, in, "guide"))
+	in.Message.Chat.ID = "42"
+	require.NoError(t, replyWithHandbookTitle(h.ctx, in, "guide"))
+	h.sendBarrier(t)
+}
+
 func TestExampleKnowledgeBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -106,6 +146,12 @@ func TestExampleKnowledgeBase(t *testing.T) {
 		{"denied", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, true, true},
 		{"group", `{"chatType":"group","chatId":"room","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
 		{"ambiguous legacy chat", `{"chatId":"room","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
+		{"missing type", `{"chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
+		{"missing id", `{"chatType":"single","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
+		{"missing both", `{"from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
+		{"unknown type", `{"chatType":"channel","chatId":"42","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
+		{"different sender", `{"chatType":"single","chatId":"43","from":{"userId":42},"text":{"content":"/handbook"}}`, false, false},
+		{"revoked", `{"chatType":"single","chatId":"42","from":{"userId":42},"msgType":"revoke","text":{"content":"/handbook"}}`, false, false},
 		{"other command", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"/help"}}`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

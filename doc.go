@@ -9,6 +9,8 @@
 // [Client.Run] blocks until shutdown. See the [Incoming.Reply] example for
 // a bot that handles direct messages and group mentions, or the [Handlers]
 // example to receive session events alone.
+// Use [Incoming.DirectPeer] to check that a direct-only command came from
+// a single chat explicitly identifying its sender.
 //
 // For a one-off notification, see the [Client.Start] example. Start waits
 // for authentication and returns a handle. [Run.Close] stops the client
@@ -25,9 +27,10 @@
 //	_, err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 //
 // Both [Client.Send] and [Incoming.Reply] return a [DeliveryResult] and an
-// error. Pass [WithFallback] to a reply to allow one direct send after an
-// explicit [CodeContextMissing] rejection. An [ErrDeliveryUnknown] outcome
-// means the message may have been delivered.
+// error. Check [DeliveryResult.Outcome] before inspecting the error. An
+// [Unknown] request may have been delivered even if another request caused
+// a session error. Pass [WithFallback] to a reply to allow one direct send
+// after an explicit [CodeContextMissing] rejection.
 //
 // For long text, [Client.SendTextParts] and [Incoming.ReplyTextParts] use
 // [SplitText] and stop on the first unsuccessful part. Inspect
@@ -52,5 +55,7 @@
 // [Incoming.KnowledgeBase] binds document and revision reads to the original
 // callback sender. Its example reads a document in response to a direct
 // message. Keep the reader within that sender's request. Queries use separate
-// V5 authentication and never require the Youdu CLI at runtime.
+// V5 authentication and never require the Youdu CLI at runtime. When using
+// [KnowledgeBase.ReadDocuments], check both the batch error and each item's
+// error. A failed token refresh stops the batch and preserves completed items.
 package youdubot

@@ -54,7 +54,7 @@ func echo(ctx context.Context, in *youdubot.Incoming) {
 	if m.Type == youdubot.MessageRevoke {
 		return
 	}
-	if m.Chat.Type != youdubot.ChatSingle && !m.Mentioned {
+	if _, direct := in.DirectPeer(); !direct && !m.Mentioned {
 		return
 	}
 	reply := youdubot.Text("Got it")

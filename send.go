@@ -8,6 +8,21 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
+// DeliveryOutcome classifies a single request independently of connection errors.
+type DeliveryOutcome uint8
+
+const (
+	// NotAttempted means no write was attempted.
+	NotAttempted DeliveryOutcome = iota
+	// Unknown means a write was attempted without a conclusive ACK.
+	// The message may have been delivered.
+	Unknown
+	// Rejected means the server explicitly rejected this request.
+	Rejected
+	// Accepted means the server accepted this request, regardless of read status.
+	Accepted
+)
+
 // DeliveryResult describes one send or reply attempt. The zero value means
 // no write was attempted. A successful ACK confirms server acceptance only.
 type DeliveryResult struct {
@@ -24,6 +39,21 @@ type DeliveryResult struct {
 	// FallbackAttempted reports whether [Incoming.Reply] attempted a direct
 	// send after a rejection. It remains true even if that send failed.
 	FallbackAttempted bool
+}
+
+// Outcome reports the result of this request's last write attempt. Use it
+// before inspecting the error chain, which may also describe a session failure.
+func (r DeliveryResult) Outcome() DeliveryOutcome {
+	switch {
+	case r.AckCode != nil && *r.AckCode == 0:
+		return Accepted
+	case r.AckCode != nil:
+		return Rejected
+	case r.RequestID != "":
+		return Unknown
+	default:
+		return NotAttempted
+	}
 }
 
 func (r DeliveryResult) acknowledged(f wire.Frame) (DeliveryResult, error) {

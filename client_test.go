@@ -172,6 +172,54 @@ func requireNotReplyable(t *testing.T, in *youdubot.Incoming) {
 	assert.Zero(t, progress)
 }
 
+func TestDirectPeer(t *testing.T) {
+	t.Parallel()
+	check := func(in *youdubot.Incoming, want string) {
+		t.Helper()
+		peer, ok := in.DirectPeer()
+		assert.Equal(t, want, peer)
+		assert.Equal(t, want != "", ok)
+	}
+	in := replayIncoming(t, `{"chatType":"single","chatId":9007199254740993,"from":{"userId":"9007199254740993"}}`)
+	check(in, "9007199254740993")
+	check(nil, "")
+	check(&youdubot.Incoming{Message: in.Message}, "")
+	swapped := *in
+	copyOfMessage := *in.Message
+	swapped.Message = &copyOfMessage
+	check(&swapped, "")
+
+	in.Message.Chat.ID = "other"
+	check(in, "")
+	in.Message.Sender.UserID = "other"
+	check(in, "") // Edited fields agree with each other but not the original callback.
+	in.Message.Chat.ID = "9007199254740993"
+	check(in, "")
+	// Editing an originally mismatched sender to match the peer cannot establish identity.
+	in = replayIncoming(t, `{"chatType":"single","chatId":"42","from":{"userId":43}}`)
+	in.Message.Sender.UserID = "42"
+	check(in, "")
+
+	for name, body := range map[string]string{
+		"no route":  `{"from":{"userId":"42"}}`,
+		"no type":   `{"chatId":"42","from":{"userId":"42"}}`,
+		"no id":     `{"chatType":"single","from":{"userId":"42"}}`,
+		"no sender": `{"chatType":"single","chatId":"42"}`,
+		"mismatch":  `{"chatType":"single","chatId":"42","from":{"userId":43}}`,
+		"group":     `{"chatType":"group","chatId":"42","from":{"userId":42}}`,
+		"unknown":   `{"chatType":"channel","chatId":"42","from":{"userId":42}}`,
+		"zero":      `{"chatType":"single","chatId":"0","from":{"userId":0}}`,
+		"padded":    `{"chatType":"single","chatId":" 42 ","from":{"userId":" 42 "}}`,
+		"empty":     `{"chatType":"single","chatId":"","from":{"userId":""}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			peer, ok := replayIncoming(t, body).DirectPeer()
+			assert.Empty(t, peer)
+			assert.False(t, ok)
+		})
+	}
+}
+
 func TestIncomingWithoutRequestID(t *testing.T) {
 	t.Parallel()
 	server := newFakeServer(t, func(s fakeSocket) {

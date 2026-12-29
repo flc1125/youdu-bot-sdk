@@ -34,6 +34,13 @@ func (e *QueryError) Error() string {
 	return fmt.Sprintf("youdubot: query failed (HTTP %d, code %d)", e.HTTPStatus, e.Code)
 }
 
+// Token and document endpoints can return identical status codes. Keep the
+// source available to batch readers without changing the public error.
+type tokenExchangeError struct{ err error }
+
+func (e *tokenExchangeError) Error() string { return e.err.Error() }
+func (e *tokenExchangeError) Unwrap() error { return e.err }
+
 // V5 credentials have a lifecycle independent of WebSocket authentication.
 type queryAuth struct {
 	gate  chan struct{}
@@ -69,7 +76,7 @@ func (c *Client) queryToken(ctx context.Context, rejected *accessToken) (*access
 	}
 	started := time.Now()
 	if err := c.postV5(ctx, "/token", "", body, &auth); err != nil {
-		return nil, err
+		return nil, &tokenExchangeError{err: err}
 	}
 	if auth.Token == "" || strings.ContainsAny(auth.Token, " \r\n\t") || auth.ExpiresIn < 0 {
 		return nil, ErrInvalidQueryResponse

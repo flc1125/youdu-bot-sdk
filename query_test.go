@@ -120,6 +120,32 @@ func TestConcurrentQueryTokens(t *testing.T) {
 	assert.EqualValues(t, 2, tokens.Load())
 }
 
+func TestQueryCanceledDuringRefresh(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	defer close(release)
+	var tokens, reads atomic.Int32
+	client := newClient(t, newFakeServer(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cgi/v5/token" {
+			if tokens.Add(1) == 1 {
+				queryReply(t, w, 200, 0, `{"access_token":"old"}`)
+				return
+			}
+			cancel()
+			<-release // Let the client observe cancellation before the handler can return HTTP 200.
+			return
+		}
+		reads.Add(1)
+		queryReply(t, w, 401, 70003, `{}`)
+	}))
+	_, err := client.ListSessions(ctx, im.SessionQuery{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.EqualValues(t, 2, tokens.Load())
+	assert.EqualValues(t, 1, reads.Load())
+}
+
 func TestQueryFailures(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

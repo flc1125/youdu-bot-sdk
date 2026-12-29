@@ -105,7 +105,8 @@ func main() {
 
 func onMessage(ctx context.Context, in *youdubot.Incoming) {
 	m := in.Message
-	if m.Type == youdubot.MessageRevoke || (m.Chat.Type != youdubot.ChatSingle && !m.Mentioned) {
+	_, direct := in.DirectPeer()
+	if m.Type == youdubot.MessageRevoke || (!direct && !m.Mentioned) {
 		return
 	}
 	result, err := in.Reply(ctx, youdubot.Text("Got it"))
@@ -135,7 +136,10 @@ func notify(ctx context.Context, client *youdubot.Client, to youdubot.Chat) erro
 
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err = client.Send(sendCtx, to, youdubot.Text("Task complete"))
+	result, err := client.Send(sendCtx, to, youdubot.Text("Task complete"))
+	if result.Outcome() == youdubot.Unknown {
+		return fmt.Errorf("check delivery of request %s before retrying: %w", result.RequestID, err)
+	}
 	return err
 }
 ```
@@ -164,7 +168,7 @@ The main fields of `Message`:
 | --- | --- |
 | `ID`, `UID` | The callback's `msgId` and optional `msgUid`. See [deduplication](#delivery-semantics-and-errors). |
 | `Type` | Message type, such as `MessageText`, `MessageImage` or `MessageRevoke`. Unrecognized types are preserved in lowercase. |
-| `Chat` | The source conversation. `Send` accepts single and group chats. |
+| `Chat` | The source conversation as reported. A missing type is `ChatUnknown` and a missing ID stays empty. Use `in.DirectPeer()` for direct-only commands. |
 | `Sender` | The sender's user ID, account and name. |
 | `Time` | Message creation time, or the zero time if unavailable. |
 | `Text` | Current message text. When reading inline elements, the SDK joins text and native emoji codes in order. |
@@ -226,7 +230,7 @@ While no connection is ready, `Send`, `Reply`, `Upload` and `Download` wait for 
 
 ```go
 result, err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
-if errors.Is(err, youdubot.ErrDeliveryUnknown) {
+if result.Outcome() == youdubot.Unknown {
 	return fmt.Errorf("check delivery of request %s before retrying: %w", result.RequestID, err)
 }
 if err != nil {
@@ -235,12 +239,14 @@ if err != nil {
 fmt.Println(result.Command, result.MessageID)
 ```
 
-| Outcome | `DeliveryResult` | Error |
+| `result.Outcome()` | `DeliveryResult` | Error |
 | --- | --- | --- |
-| Server accepted the request | `*AckCode == 0` | `nil` |
-| Server rejected the request | `*AckCode != 0` | `*ProtocolError` |
-| Write attempted without a conclusive ACK | `RequestID` set, `AckCode == nil` | Wraps `ErrDeliveryUnknown` |
-| No write attempted | Zero value | Validation, connection or context error |
+| `youdubot.Accepted` | `*AckCode == 0` | `nil` |
+| `youdubot.Rejected` | `*AckCode != 0` | `*ProtocolError` or `*FallbackError`. For a failure before the direct write, inspect `FallbackError.Reply`. |
+| `youdubot.Unknown` | Write attempted, `RequestID` set, `AckCode == nil` | Wraps `ErrDeliveryUnknown` |
+| `youdubot.NotAttempted` | Zero value | Validation, connection or context error |
+
+Check `Outcome()` before inspecting the error chain. If the server rejects B with `1102` while A is pending, B is `Rejected`. A remains `Unknown` even if its error includes a `*ProtocolError` for the session.
 
 `RequestID` correlates requests and ACKs. Multiple replies can share one callback request ID, so avoid using it as a global idempotency key. `MessageID` and `MessageUID` come only from `body.msgId` and `body.msgUid` in a successful ACK. Both may be empty. The result omits credentials and the raw frame. Acceptance does not guarantee that the recipient has read the message.
 
@@ -258,7 +264,7 @@ if err != nil {
 
 The callback must explicitly supply a single or group chat and a nonempty, nonzero ID without surrounding whitespace. Changing `m.Chat` disables the fallback. If the route is unavailable, the original rejection is returned. Timeouts, disconnects and other rejection codes never trigger a resend.
 
-The result describes the last attempt. `FallbackAttempted` is true once the SDK attempts the direct write, even if that send fails or its outcome is unknown. If both operations fail, `*FallbackError` exposes `Reply` and `Send`. Unwrapping it inspects the final send error.
+The result describes the last attempted write. If the direct send fails before writing, the result keeps the original `1202` rejection and `FallbackAttempted` stays false. Once the SDK attempts the direct write, `FallbackAttempted` is true and `Outcome()` describes that send. If both operations fail, `*FallbackError` exposes `Reply` and `Send`. Unwrapping it inspects the final send error.
 
 ### Long text
 
@@ -266,7 +272,7 @@ Use `SendTextParts` to send a sequence or `ReplyTextParts` to reply with the fir
 
 ```go
 progress, err := in.ReplyTextParts(ctx, report, 0)
-if errors.Is(err, youdubot.ErrDeliveryUnknown) {
+if progress.FailedDelivery.Outcome() == youdubot.Unknown {
 	return fmt.Errorf("check part %d (request %s) before retrying: %w",
 		progress.FailedPart, progress.FailedDelivery.RequestID, err)
 }
@@ -343,7 +349,7 @@ History covers V5 sync messages. `im.Message.Content` preserves the server strin
 
 The bot needs `kb:read`. Obtain a reader from the incoming callback. Every request carries that sender's numeric GID for the server to enforce access. Missing, invalid, modified or foreign sender identities return `ErrUntrustedSender`. Keep the reader scoped to the requesting user. A sender's permission does not establish access for everyone in a group.
 
-The [handbook example](example_knowledge_base_test.go) checks that the chat is a direct conversation with the sender before reading a document. This also skips legacy callbacks where the chat type defaults to single but the peer ID differs from the sender's ID.
+The [handbook example](example_knowledge_base_test.go) uses `peer, direct := in.DirectPeer()` before reading a document. It requires an explicit single chat whose original ID matches the sender. An incomplete route or a change to either ID fails this check. Group handlers can still use `in.KnowledgeBase()` when their sharing rules allow it.
 
 ```go
 func changed(ctx context.Context, in *youdubot.Incoming, docID, versionID string) (bool, error) {
@@ -365,7 +371,7 @@ func changed(ctx context.Context, in *youdubot.Incoming, docID, versionID string
 
 Use `ListWikis(ctx)`, `ListDocuments(ctx, wikiID)` and `ListVersions(ctx, docID)` to find IDs. Lists follow up to 100 pages of 500 records. Documents use the flat tree format. The [kb types](kb/kb.go) retain raw JSON for deployment-specific metadata. Treat it as private.
 
-`ReadDocuments(ctx, ids)` reads up to 200 documents sequentially in input order. Check both the returned error and each item's `Err`. Missing or individually denied documents have no content. A batch-wide error stops further reads and returns the completed prefix.
+`ReadDocuments(ctx, ids)` reads up to 200 documents sequentially in input order. Check both the returned error and each item's `Err`. A document response with `70007` or HTTP 500 plus `70004` leaves that item's content and `Raw` empty and lets the batch continue. Token acquisition and refresh failures always stop the batch, even with those same codes. A batch error returns only the items completed before the failure.
 
 #### Query errors
 
@@ -441,7 +447,7 @@ The startup timeout and upload buffer limit must be nonnegative. Other durations
 | Error | Meaning and handling |
 | --- | --- |
 | `ErrDeliveryUnknown` | The request may have been sent but no ACK arrived, so the message may have been delivered. Consider the impact of a duplicate before resending. |
-| `*ProtocolError` | The server rejected the operation. Check `Code` and `Command`. The error string omits the server's diagnostic `Message`, which may contain private data. `CodeAuthFailed` means the credentials are wrong. |
+| `*ProtocolError` | Check `Code` and `Command`. A `"session"` error describes the disconnect. Use `DeliveryResult.Outcome()` to classify each request. The error string omits the server's diagnostic `Message`, which may contain private data. `CodeAuthFailed` means the credentials are wrong. |
 | `*MediaHTTPError` | An upload or download returned a non-200 HTTP status. Check `Operation` and `HTTPStatus`. The SDK discards the response body and server status text. |
 | `ErrClosed` | The client stopped. The error also wraps the reason it exited. |
 | `ErrNotReplyable` | The callback is unbound, its message was replaced, or the callback had no request ID. |

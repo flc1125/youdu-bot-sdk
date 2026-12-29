@@ -16,6 +16,8 @@ import (
 type ChatType string
 
 const (
+	// ChatUnknown means the message supplied no usable chat type.
+	ChatUnknown ChatType = ""
 	// ChatSingle identifies a one-to-one chat.
 	ChatSingle ChatType = "single"
 	// ChatGroup identifies a group chat.
@@ -101,7 +103,8 @@ type Message struct {
 	UID string
 	// Type identifies the message kind.
 	Type MessageType
-	// Chat is the conversation that received the message.
+	// Chat preserves the callback's chat ID and type. Missing fields have
+	// their zero values. Use [Incoming.DirectPeer] to verify a direct chat.
 	Chat Chat
 	// Sender identifies the sender.
 	Sender Sender
@@ -127,20 +130,17 @@ type Message struct {
 	Raw json.RawMessage `json:"-"`
 }
 
-// parseMessage returns the original explicit route separately from the
-// display chat, which may use defaults for legacy callbacks.
+// parseMessage returns the message and a separate key for callback ordering.
+// The key may use legacy defaults and must never be used as a destination.
 func parseMessage(f wire.Frame, botGID wire.ID) (*Message, Chat, error) {
 	var body wire.Message
 	if err := json.Unmarshal(f.Body, &body); err != nil {
 		return nil, Chat{}, fmt.Errorf("youdubot: decode message callback: %w", err)
 	}
 	chat := Chat{ID: string(body.ChatID)}
-	// Legacy callbacks can omit the type. Never guess a destination for an
-	// explicitly provided, unrecognized chat type.
-	if len(body.ChatType) == 0 {
-		chat.Type = ChatSingle
-	} else if err := json.Unmarshal(body.ChatType, &chat.Type); err != nil {
-		chat.Type = ""
+	// Preserve unfamiliar strings, but never infer a route from the sender.
+	if len(body.ChatType) > 0 && json.Unmarshal(body.ChatType, &chat.Type) != nil {
+		chat.Type = ChatUnknown
 	}
 	pushed := body.Pushed()
 	m := &Message{
@@ -155,17 +155,14 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, Chat, error) {
 		Time: fromMillis(body.CreateTime),
 		Raw:  f.Body,
 	}
-	var route Chat
-	if len(body.ChatType) != 0 {
-		route = chat
-	}
-	if chat.ID == "" && chat.Type == ChatSingle {
-		m.Chat.ID = m.Sender.UserID
+	dispatchKey := chat
+	if len(body.ChatType) == 0 || chat.Type == ChatSingle {
+		dispatchKey = SingleChat(cmp.Or(chat.ID, m.Sender.UserID))
 	}
 	decoded := &body.Raw.Decoded
 	if wire.IsRevoke(body.MsgType) || wire.IsRevoke(decoded.MsgType) || wire.IsRevoke(pushed.MsgType) {
 		m.Type = MessageRevoke
-		return m, route, nil
+		return m, dispatchKey, nil
 	}
 	if chat.Type == ChatGroup {
 		m.MentionedUserIDs, m.MentionedAll = decoded.Mentions()
@@ -188,7 +185,7 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, Chat, error) {
 			m.Type = MessageType(m.Media[0].Kind)
 		}
 	}
-	return m, route, nil
+	return m, dispatchKey, nil
 }
 
 func fromMillis(ms wire.Int) time.Time {

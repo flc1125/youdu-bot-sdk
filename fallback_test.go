@@ -194,6 +194,7 @@ func checkFallback(t *testing.T, chat youdubot.Chat, tc fallbackCase) {
 	}
 	switch {
 	case tc.timeout || tc.cancel || tc.disconnect:
+		assert.Equal(t, youdubot.Unknown, result.Outcome())
 		require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 		assert.Nil(t, result.AckCode)
 		if tc.cancel {
@@ -203,18 +204,21 @@ func checkFallback(t *testing.T, chat youdubot.Chat, tc fallbackCase) {
 			assert.ErrorIs(t, err, context.DeadlineExceeded)
 		}
 	case tc.sendCode != 0:
+		assert.Equal(t, youdubot.Rejected, result.Outcome())
 		perr, ok := errors.AsType[*youdubot.ProtocolError](err)
 		require.True(t, ok)
 		assert.Equal(t, tc.sendCode, perr.Code)
 		assert.Equal(t, &tc.sendCode, result.AckCode)
 		assert.Empty(t, result.MessageID)
 	case tc.code != 0 && !tc.fallback:
+		assert.Equal(t, youdubot.Rejected, result.Outcome())
 		perr, ok := errors.AsType[*youdubot.ProtocolError](err)
 		require.True(t, ok)
 		assert.Equal(t, tc.code, perr.Code)
 		assert.Equal(t, &tc.code, result.AckCode)
 	default:
 		require.NoError(t, err)
+		assert.Equal(t, youdubot.Accepted, result.Outcome())
 		assert.Equal(t, new(0), result.AckCode)
 		if tc.fallback {
 			assert.Equal(t, "sent", result.MessageID)

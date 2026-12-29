@@ -51,6 +51,80 @@ func TestInvalidMessageContent(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestDeliveryOutcome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		result youdubot.DeliveryResult
+		want   youdubot.DeliveryOutcome
+	}{
+		{youdubot.DeliveryResult{}, youdubot.NotAttempted},
+		{youdubot.DeliveryResult{RequestID: "a"}, youdubot.Unknown},
+		{youdubot.DeliveryResult{RequestID: "b", AckCode: new(403)}, youdubot.Rejected},
+		{youdubot.DeliveryResult{RequestID: "c", AckCode: new(0)}, youdubot.Accepted},
+	} {
+		assert.Equal(t, tc.want, tc.result.Outcome())
+	}
+}
+
+func TestConcurrentDeliveryOutcome(t *testing.T) {
+	t.Parallel()
+	firstID, secondID := make(chan string, 1), make(chan string, 1)
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); !ok {
+			return
+		}
+		first, ok := s.read()
+		if !ok {
+			return
+		}
+		firstID <- first.Headers.ReqID
+		second, ok := s.read()
+		if !ok {
+			return
+		}
+		secondID <- second.Headers.ReqID
+		// Only the second request was rejected. The session closes with the
+		// first request still in flight.
+		if s.ack(second, youdubot.CodeTokenInvalid, nil) {
+			_, _, err := s.conn.Read(s.ctx)
+			assert.Error(t, err, "unexpected third frame")
+		}
+	}, nil)
+	client := newClient(t, server)
+	youdubot.SetBackoff(client, func(int) time.Duration { return time.Hour })
+	h := run(t, client, youdubot.Handlers{})
+	type delivery struct {
+		result youdubot.DeliveryResult
+		err    error
+	}
+	done := make(chan delivery, 1)
+	to := youdubot.SingleChat("42")
+	go func() {
+		result, err := client.Send(h.ctx, to, youdubot.Text("first"))
+		done <- delivery{result, err}
+	}()
+	id := receive(t, h.ctx, firstID)
+	b, err := client.Send(h.ctx, to, youdubot.Text("second"))
+	a := receive(t, h.ctx, done)
+
+	assert.Equal(t, id, a.result.RequestID)
+	assert.Equal(t, receive(t, h.ctx, secondID), b.RequestID)
+	assert.NotEqual(t, a.result.RequestID, b.RequestID)
+	require.Equal(t, youdubot.Unknown, a.result.Outcome())
+	assert.Nil(t, a.result.AckCode)
+	assert.ErrorIs(t, a.err, youdubot.ErrDeliveryUnknown)
+	session, ok := errors.AsType[*youdubot.ProtocolError](a.err)
+	require.True(t, ok)
+	assert.Equal(t, "session", session.Command)
+	require.Equal(t, youdubot.Rejected, b.Outcome())
+	assert.Equal(t, new(youdubot.CodeTokenInvalid), b.AckCode)
+	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
+	rejected, ok := errors.AsType[*youdubot.ProtocolError](err)
+	require.True(t, ok)
+	assert.Equal(t, "send_msg", rejected.Command)
+	t.Logf("A %s unacknowledged, B %s ACK %d", a.result.RequestID, b.RequestID, rejected.Code)
+}
+
 func TestDeliveryResult(t *testing.T) {
 	t.Parallel()
 	t.Run("acknowledged", testAcknowledged)
@@ -83,6 +157,7 @@ func testAcknowledged(t *testing.T) {
 	reply, err := in.Reply(h.ctx, youdubot.Text("hello"))
 	require.NoError(t, err)
 	assert.Equal(t, "respond_msg", reply.Command)
+	assert.Equal(t, youdubot.Accepted, reply.Outcome())
 	assert.Equal(t, "callback", reply.RequestID)
 	require.NotNil(t, reply.AckCode)
 	assert.Zero(t, *reply.AckCode)
@@ -117,6 +192,7 @@ func testAcknowledged(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.NotErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	assert.Empty(t, unsent)
+	assert.Equal(t, youdubot.NotAttempted, unsent.Outcome())
 }
 
 func testUnknownDelivery(t *testing.T) {
@@ -148,6 +224,7 @@ func testUnknownDelivery(t *testing.T) {
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Nil(t, first.AckCode)
+	assert.Equal(t, youdubot.Unknown, first.Outcome())
 	assert.NotEmpty(t, first.RequestID)
 	second, err := client.Send(h.ctx, in.Message.Chat, youdubot.Text("rejected"))
 	require.Error(t, err)
@@ -158,5 +235,6 @@ func testUnknownDelivery(t *testing.T) {
 	last, err := in.Reply(h.ctx, youdubot.Text("disconnect"))
 	require.ErrorIs(t, err, youdubot.ErrDeliveryUnknown)
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, youdubot.Unknown, last.Outcome())
 	assert.Equal(t, youdubot.DeliveryResult{Command: "respond_msg", RequestID: "cb"}, last)
 }

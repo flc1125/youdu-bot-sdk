@@ -2,10 +2,12 @@ package youdubot
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -33,6 +35,62 @@ func TestSessionErrorOmitsServerMetadata(t *testing.T) {
 		assert.NotContains(t, err.Error(), "private")
 		assert.NotContains(t, mustJSON(t, rejected), "private")
 	}
+}
+
+func TestLegacyCallbackOrder(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d := newDispatcher(t.Context(), 6, 6, slog.New(slog.DiscardHandler))
+		release := make(chan struct{})
+		seen := make(chan string, 6)
+		h := Handlers{
+			Message: func(_ context.Context, in *Incoming) {
+				if in.Message.ID == "first" {
+					<-release
+				}
+				seen <- in.Message.ID
+			},
+			Event: func(_ context.Context, e *Event) { seen <- e.Title },
+		}
+		c, cn := new(Client), new(conn)
+		for _, f := range []wire.Frame{
+			callback(`{"msgId":"first","chatType":"single","from":{"userId":42}}`),
+			callback(`{"msgId":"no-type","chatId":"42","from":{"userId":42}}`),
+			callback(`{"msgId":"no-chat","from":{"userId":42}}`),
+			{Cmd: wire.CmdEvent, Body: []byte(`{"sessionId":"42","data":{"title":"event"}}`)},
+			callback(`{"msgId":"complete","chatType":"single","chatId":"42","from":{"userId":42}}`),
+			callback(`{"msgId":"other","chatType":"single","from":{"userId":43}}`),
+		} {
+			assert.NoError(t, c.handle(cn, f, d, h))
+		}
+		// Only sender 43 can make progress while the first callback is blocked.
+		synctest.Wait()
+		assert.Len(t, seen, 1)
+		close(release)
+		d.wait()
+		close(seen)
+		for _, want := range []string{"other", "first", "no-type", "no-chat", "event", "complete"} {
+			assert.Equal(t, want, <-seen)
+		}
+	})
+}
+
+func TestFallbackBeforeWrite(t *testing.T) {
+	t.Parallel()
+
+	// The client stopped between receiving the reply ACK and acquiring
+	// a connection for the direct send.
+	in := &Incoming{client: &Client{exitErr: context.Canceled}, replyChat: SingleChat("42")}
+	reply := DeliveryResult{Command: wire.CmdRespond, RequestID: "cb", AckCode: new(CodeContextMissing)}
+	rejection := &ProtocolError{Command: wire.CmdRespond, Code: CodeContextMissing}
+	result, err := in.sendFallback(t.Context(), wire.Outbound{}, reply, rejection)
+	require.Equal(t, reply, result)
+	assert.Equal(t, Rejected, result.Outcome())
+	assert.False(t, result.FallbackAttempted)
+	var failure *FallbackError
+	require.ErrorAs(t, err, &failure)
+	assert.Same(t, rejection, failure.Reply)
+	assert.ErrorIs(t, failure.Send, ErrClosed)
 }
 
 func TestWriteFailureMarksDeliveryUnknown(t *testing.T) {
@@ -63,6 +121,7 @@ func TestWriteFailureMarksDeliveryUnknown(t *testing.T) {
 	result, err := cn.roundTrip(ctx, wire.CmdSend, "request-1", wire.Outbound{}, time.Second)
 	require.ErrorIs(t, err, ErrDeliveryUnknown)
 	assert.Equal(t, DeliveryResult{Command: wire.CmdSend, RequestID: "request-1"}, result)
+	assert.Equal(t, Unknown, result.Outcome())
 	assert.ErrorIs(t, context.Cause(cn.ctx), err)
 	assert.Empty(t, cn.acks.waiting)
 }

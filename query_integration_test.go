@@ -71,8 +71,8 @@ func TestLiveKBRead(t *testing.T) {
 	go func() {
 		defer close(done)
 		runErr = client.Run(ctx, youdubot.Handlers{Message: func(_ context.Context, in *youdubot.Incoming) {
-			m := in.Message
-			if m.Sender.UserID == sender && m.Chat.Type == youdubot.ChatSingle && m.Text == "/sdk-kb-read-test" {
+			peer, direct := in.DirectPeer()
+			if direct && peer == sender && in.Message.Text == "/sdk-kb-read-test" {
 				select {
 				case incoming <- in:
 				default:

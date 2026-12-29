@@ -207,12 +207,15 @@ func TestDirectPeer(t *testing.T) {
 	}
 	in := replayIncoming(t, `{"chatType":"single","chatId":9007199254740993,"from":{"userId":"9007199254740993"}}`)
 	check(in, "9007199254740993")
+	assert.True(t, in.CanReply())
+	assert.False(t, (*youdubot.Incoming)(nil).CanReply())
 	check(nil, "")
 	check(&youdubot.Incoming{Message: in.Message}, "")
 	swapped := *in
 	copyOfMessage := *in.Message
 	swapped.Message = &copyOfMessage
 	check(&swapped, "")
+	assert.False(t, swapped.CanReply())
 
 	in.Message.Chat.ID = "other"
 	check(in, "")
@@ -256,6 +259,7 @@ func TestIncomingWithoutRequestID(t *testing.T) {
 	h := start(t, server, rec.handlers())
 	in := receive(t, h.ctx, rec.messages)
 	requireNotReplyable(t, in)
+	assert.False(t, in.CanReply())
 	// The sender is still known even when the server omitted the reply ID.
 	reader, err := in.KnowledgeBase()
 	require.NoError(t, err)
@@ -345,6 +349,93 @@ func TestRepliesToOneMessageAreSerialized(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestIndependentCallbacksShareRequestID(t *testing.T) {
+	t.Parallel()
+	firstRead := make(chan struct{})
+	server := newFakeServer(t, func(s fakeSocket) {
+		if _, ok := s.accept(map[string]any{"token": "session"}); !ok || !s.message("same", textMessage) || !s.message("same", textMessage) {
+			return
+		}
+		first, ok := s.read()
+		if !ok {
+			return
+		}
+		close(firstRead)
+		next, ok := s.read()
+		if !ok {
+			return
+		}
+		if !assert.Equal(t, "send_msg", next.Cmd, "no duplicate writes while the first reply is outstanding") {
+			return
+		}
+		if !s.ack(next, 0, nil) || !s.ack(first, 0, map[string]string{"msgId": "first"}) {
+			return
+		}
+		last, ok := s.read()
+		if ok && s.ack(last, 0, map[string]string{"msgId": "last"}) {
+			s.drain()
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec.handlers())
+	a, b := receive(t, h.ctx, rec.messages), receive(t, h.ctx, rec.messages)
+	first := make(chan youdubot.DeliveryResult, 1)
+	go func() { r, err := a.Reply(h.ctx, youdubot.Text("a")); assert.NoError(t, err); first <- r }()
+	receive(t, h.ctx, firstRead)
+	ctx, cancel := context.WithTimeout(h.ctx, 80*time.Millisecond)
+	defer cancel()
+	r, err := b.Reply(ctx, youdubot.Text("cancel while waiting"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, youdubot.NotAttempted, r.Outcome())
+	h.sendBarrier(t)
+	assert.Equal(t, "first", receive(t, h.ctx, first).MessageID)
+	last, err := b.Reply(h.ctx, youdubot.Text("b"))
+	require.NoError(t, err)
+	assert.Equal(t, "last", last.MessageID)
+}
+
+func TestWaitingDuplicateReconnectsAfterTimeout(t *testing.T) {
+	t.Parallel()
+	firstRead := make(chan struct{})
+	var connections atomic.Int32
+	server := newFakeServer(t, func(s fakeSocket) {
+		switch connections.Add(1) {
+		case 1:
+			if _, ok := s.accept(map[string]any{"token": "one"}); !ok || !s.message("same", textMessage) || !s.message("same", textMessage) {
+				return
+			}
+			if _, ok := s.read(); ok {
+				close(firstRead)
+				_, _, err := s.conn.Read(s.ctx)
+				assert.Error(t, err, "a timed-out ID cannot be reused on the original connection")
+			}
+		case 2:
+			if _, ok := s.accept(map[string]any{"token": "two"}); !ok {
+				return
+			}
+			f, ok := s.read()
+			if ok && s.ack(f, 0, map[string]string{"msgId": "second"}) {
+				assert.Equal(t, "same", f.Headers.ReqID)
+				assert.Equal(t, "two", f.Headers.Token)
+				s.drain()
+			}
+		default:
+			t.Error("unexpected connection")
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec.handlers(), youdubot.WithAckTimeout(300*time.Millisecond))
+	a, b := receive(t, h.ctx, rec.messages), receive(t, h.ctx, rec.messages)
+	first := make(chan error, 1)
+	go func() { _, err := a.Reply(h.ctx, youdubot.Text("first")); first <- err }()
+	receive(t, h.ctx, firstRead)
+	result, err := b.Reply(h.ctx, youdubot.Text("second"))
+	require.NoError(t, err)
+	require.ErrorIs(t, receive(t, h.ctx, first), youdubot.ErrDeliveryUnknown)
+	assert.Equal(t, "second", result.MessageID)
+	assert.EqualValues(t, 2, connections.Load())
 }
 
 func TestCanceledReplyDoesNotReusePendingRequestID(t *testing.T) {

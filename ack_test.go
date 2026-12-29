@@ -33,7 +33,9 @@ func TestLateAckBudget(t *testing.T) {
 		require.Equal(t, i == maxLateReplyACKs, overflow)
 		if i < maxLateReplyACKs {
 			require.Equal(t, i+1, r.late)
-			require.Nil(t, r.waiting[w.reqID][0], "the marker must release the waiter and its channel")
+			marker, ok := r.waiting[w.reqID]
+			require.True(t, ok)
+			require.Nil(t, marker, "the marker must release the waiter and its channel")
 		}
 	}
 	assert.Empty(t, r.waiting)
@@ -90,30 +92,44 @@ func TestLateAckConcurrentOverflow(t *testing.T) {
 func TestAckRouterPendingID(t *testing.T) {
 	t.Parallel()
 	var r ackRouter
-	r.expect("req")
+	first := r.expect("req")
+	w, ready := r.register("req")
+	require.Nil(t, w)
+	require.NotNil(t, ready)
+	_, also := r.register("req")
+	require.Equal(t, ready, also)
+	r.deliver(ack("req", 0))
+	select {
+	case <-ready:
+	default:
+		t.Fatal("waiters not released")
+	}
 	second := r.expect("req")
-	r.abandon(second, true)
-	// A live waiter ahead of the marker must not hide it during registration.
-	assert.Nil(t, r.expect("req"))
+	require.NotNil(t, second)
+	f, _ := r.abandon(first, false)
+	require.NotNil(t, f)
+	assert.Equal(t, 0, *f.Code)
+	r.deliver(ack("req", 403))
+	assert.Equal(t, 403, *(<-second.ack).Code)
+	assert.Empty(t, r.waiting)
 }
 
 func TestAckRouterTombstoneAbsorbsLateAck(t *testing.T) {
 	t.Parallel()
-
 	var r ackRouter
 	first := r.expect("req")
-	second := r.expect("req")
-	f, overflow := r.abandon(first, true)
-	require.Nil(t, f)
-	require.False(t, overflow)
-	assert.Equal(t, 1, r.late)
-	r.deliver(ack("req", 500)) // the late ACK of the first request
-	assert.Zero(t, r.late)
+	_, ready := r.register("req")
+	r.abandon(first, true)
 	select {
-	case f := <-second.ack:
-		t.Fatalf("late ACK reached the next request: %+v", f)
+	case <-ready:
 	default:
+		t.Fatal("waiters not released")
 	}
+	assert.Equal(t, 1, r.late)
+	r.deliver(ack("req", 500))
+	assert.Zero(t, r.late)
+	second := r.expect("req")
+	require.NotNil(t, second)
 	r.deliver(ack("req", 0))
 	assert.Equal(t, 0, *(<-second.ack).Code)
 	assert.Empty(t, r.waiting)

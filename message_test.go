@@ -16,6 +16,31 @@ func callback(body string) wire.Frame {
 	return wire.Frame{Cmd: wire.CmdMessage, Headers: wire.Headers{ReqID: "cb-1"}, Body: json.RawMessage(body)}
 }
 
+func FuzzCallbackMetadata(f *testing.F) {
+	f.Add(`{"decoded":{"msgType":31,"atUser":[71]}}`)
+	f.Add(`{"decoded":{"msgType":10,"reference":{"text":[null,{}]}}}`)
+	f.Add(`{"push":{"Msg":{"msgType":20}}}`)
+	f.Add(`{"decoded":{"msgType":12,"list":[null]}}`)
+	f.Fuzz(func(t *testing.T, raw string) {
+		if !json.Valid([]byte(raw)) {
+			return
+		}
+		body := `{"chatType":"group","chatId":"g","text":{"content":"sample"},"raw":` + raw + `}`
+		m, _, err := parseMessage(callback(body), "71")
+		if err != nil {
+			return
+		}
+		require.Equal(t, GroupChat("g"), m.Chat)
+		if m.Type == MessageRevoke {
+			require.Empty(t, m.Text)
+			require.Empty(t, m.Media)
+			require.Nil(t, m.Quote)
+			require.Nil(t, m.Merged)
+			require.False(t, m.Mentioned)
+		}
+	})
+}
+
 func TestParseTextMessage(t *testing.T) {
 	t.Parallel()
 
@@ -92,6 +117,26 @@ func TestOutboundContent(t *testing.T) {
 	}
 }
 
+func TestCallbackValidation(t *testing.T) {
+	t.Parallel()
+	_, _, err := parseMessage(callback("null"), "")
+	require.Error(t, err)
+	_, err = parseEvent(callback("null"))
+	require.Error(t, err)
+	e, err := parseEvent(callback(`{"sessionId":"g","eventType":"sessionDestroyed"}`))
+	require.NoError(t, err)
+	assert.Equal(t, Chat{ID: "g"}, e.Chat)
+	for _, body := range []string{`{"msgId":{"note":"private-marker"}}`, `{"createTime":"private-marker"}`} {
+		_, _, err = parseMessage(callback(body), "")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "private-marker")
+	}
+	for _, id := range []string{"0", " 42", "42 ", "x\xff", "ab\nc"} {
+		assert.Error(t, SingleChat(id).validate())
+		assert.Error(t, GroupChat(id).validate())
+	}
+}
+
 func TestParseEvent(t *testing.T) {
 	t.Parallel()
 
@@ -104,7 +149,7 @@ func TestParseEvent(t *testing.T) {
 	e, err = parseEvent(wire.Frame{Body: json.RawMessage(`{"event_type":"session_create","session_id":"8","data":{"title":"t"}}`)})
 	require.NoError(t, err)
 	assert.Equal(t, EventSessionCreate, e.Type)
-	assert.Equal(t, SingleChat("8"), e.Chat)
+	assert.Equal(t, Chat{ID: "8"}, e.Chat)
 
 	for input, want := range map[string]EventType{
 		"session_destroy": EventSessionDestroy, "SessionDestroyed": EventSessionDestroy,

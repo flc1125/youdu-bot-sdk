@@ -223,6 +223,46 @@ func TestListMessages(t *testing.T) {
 	assert.Equal(t, im.Message{SyncID: 21, SenderGID: "0", Type: -1}, messages[1])
 }
 
+func TestInvalidPageNotDelivered(t *testing.T) {
+	t.Parallel()
+	for _, cursor := range []string{"", "a", "b"} {
+		var requests atomic.Int32
+		client := newQueryClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			i := requests.Add(1)
+			if i > 3 {
+				t.Error("extra page")
+				return
+			}
+			next := []string{"a", "b", cursor}[i-1]
+			queryReply(t, w, 200, 0, `{"sessions":[{"sessionId":"g"}],"hasMore":true,"nextCursor":"`+next+`"}`)
+		})
+		var pages int
+		for p, err := range client.SessionPages(t.Context(), im.SessionQuery{}) {
+			pages++
+			if pages == 3 {
+				require.ErrorIs(t, err, youdubot.ErrInvalidCursor)
+				assert.Zero(t, p)
+				continue
+			}
+			require.NoError(t, err)
+			require.Len(t, p.Sessions, 1)
+		}
+		assert.Equal(t, 3, pages)
+	}
+	for _, next := range []string{"0", "-1", "10", "11"} {
+		client := newQueryClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			queryReply(t, w, 200, 0, `{"messages":[{"syncId":9}],"hasMore":true,"nextBefore":`+next+`}`)
+		})
+		var calls int
+		for p, err := range client.MessagePages(t.Context(), im.MessageQuery{SessionID: "s", Before: 10}) {
+			calls++
+			require.ErrorIs(t, err, youdubot.ErrInvalidCursor)
+			assert.Zero(t, p)
+		}
+		assert.Equal(t, 1, calls)
+	}
+}
+
 func TestHistoryPagination(t *testing.T) {
 	t.Parallel()
 	var n atomic.Int32

@@ -29,6 +29,9 @@
 //
 //	_, err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 //
+// Use [Incoming.CanReply] to check for local reply context before doing work.
+// A direct follow-up to a single chat also requires [Incoming.DirectPeer].
+//
 // Both [Client.Send] and [Incoming.Reply] return a [DeliveryResult] and an
 // error. Check [DeliveryResult.Outcome] before inspecting the error. An
 // [Unknown] request may have been delivered even if another request caused
@@ -43,7 +46,8 @@
 //
 // To send a local file, call [Client.Upload] and pass the returned [Media] to
 // [Client.Send] or [Incoming.Reply]. Use [Client.Download] to read an attachment
-// from an incoming message.
+// from an incoming message. Uploads of unknown length are limited to 8 MiB
+// by default. Use [WithUploadBufferLimit] to change the per-file limit.
 //
 //	media, err := client.Upload(ctx, youdubot.MediaImage, "chart.png", file)
 //	if err != nil {

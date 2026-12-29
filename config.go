@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
@@ -47,7 +46,9 @@ func WithDevice(d Device) Option {
 	return optionFunc(func(c *config) { c.device = d })
 }
 
-// WithLogger sets the logger. Logs are discarded by default.
+// WithLogger enables best-effort, asynchronous diagnostics. A full queue
+// drops logs. Shutdown discards queued logs and does not wait for a blocked
+// handler. The logger must remain safe to use until any active call returns.
 func WithLogger(l *slog.Logger) Option {
 	return optionFunc(func(c *config) { c.logger = l })
 }
@@ -86,7 +87,7 @@ func WithQueueSize(n int) Option {
 }
 
 // WithUploadBufferLimit limits how many bytes [Client.Upload] may buffer per
-// file of unknown length. Zero (the default) disables the limit. Files with
+// file of unknown length. The default is 8 MiB. Zero disables the limit. Files with
 // known lengths stream directly and are unaffected.
 func WithUploadBufferLimit(n int64) Option {
 	return optionFunc(func(c *config) { c.uploadBufferLimit = n })
@@ -115,14 +116,15 @@ func newConfig(baseURL, botID, secret string, opts []Option) (config, error) {
 		return config{}, errors.New("youdubot: bot ID and secret are required")
 	}
 	c := config{
-		ep:             ep,
-		botID:          botID,
-		secret:         secret,
-		heartbeat:      30 * time.Second,
-		pongTimeout:    15 * time.Second,
-		ackTimeout:     5 * time.Second,
-		maxConcurrency: 16,
-		queueSize:      256,
+		ep:                ep,
+		botID:             botID,
+		secret:            secret,
+		heartbeat:         30 * time.Second,
+		pongTimeout:       15 * time.Second,
+		ackTimeout:        5 * time.Second,
+		maxConcurrency:    16,
+		uploadBufferLimit: 8 << 20,
+		queueSize:         256,
 	}
 	for _, opt := range opts {
 		if nilArgument(opt) {
@@ -167,11 +169,11 @@ func parseBaseURL(raw string) (endpoints, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
 		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return endpoints{}, fmt.Errorf("youdubot: base URL %q must look like https://host[:port]", raw)
+		return endpoints{}, errors.New("youdubot: base URL must look like https://host[:port]")
 	}
 	port := cmp.Or(u.Port(), defaultPort)
 	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return endpoints{}, fmt.Errorf("youdubot: base URL %q has an invalid port", raw)
+		return endpoints{}, errors.New("youdubot: base URL has an invalid port")
 	}
 	hostport := net.JoinHostPort(u.Hostname(), port)
 	return endpoints{

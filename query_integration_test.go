@@ -40,7 +40,7 @@ func expectDenied(t *testing.T, err error) {
 	t.Helper()
 	var denied *youdubot.QueryError
 	require.ErrorAs(t, err, &denied)
-	require.Equal(t, 70004, denied.Code)
+	require.Equal(t, youdubot.CodeAccessDenied, denied.Code)
 	t.Logf("read denied with HTTP %d and code %d", denied.HTTPStatus, denied.Code)
 }
 

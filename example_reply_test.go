@@ -35,9 +35,11 @@ func ExampleIncoming_Reply() {
 func onMessage(ctx context.Context, in *youdubot.Incoming) {
 	m := in.Message
 	_, direct := in.DirectPeer()
-	if m.Type == youdubot.MessageRevoke || (!direct && !m.Mentioned) {
+	if !in.CanReply() || m.Type == youdubot.MessageRevoke || (!direct && !m.Mentioned) {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	result, err := in.Reply(ctx, youdubot.Text("Got it"))
 	if err != nil {
 		slog.WarnContext(ctx, "reply failed", "request_id", result.RequestID, "error", err)

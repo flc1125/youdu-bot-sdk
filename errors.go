@@ -1,6 +1,7 @@
 package youdubot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -69,6 +70,26 @@ type ProtocolError struct {
 func (e *ProtocolError) Error() string {
 	return fmt.Sprintf("youdubot: %s rejected (%d)", e.Command, e.Code)
 }
+
+// HTTP transport errors may contain private media or document URLs.
+// Keep the cause for errors.Is and errors.As without logging the URL.
+type requestError struct {
+	operation string
+	cause     error
+}
+
+func (e *requestError) Error() string {
+	reason := "request failed"
+	switch {
+	case errors.Is(e.cause, context.Canceled):
+		reason = context.Canceled.Error()
+	case errors.Is(e.cause, context.DeadlineExceeded):
+		reason = context.DeadlineExceeded.Error()
+	}
+	return "youdubot: " + e.operation + ": " + reason
+}
+
+func (e *requestError) Unwrap() error { return e.cause }
 
 // MediaHTTPError reports a non-200 upload or download response.
 // It retains neither the response body nor the server's status text.

@@ -91,11 +91,11 @@ func (c *Client) SendTextParts(ctx context.Context, to Chat, text string, limit 
 }
 
 // ReplyTextParts replies with the first part, then sends the remaining parts
-// directly to the original chat. Only multi-part replies require an explicit,
-// unchanged chat ID and type. It never falls back or retries a part.
+// directly to the original chat. Multi-part replies require an unchanged
+// group or a verified [Incoming.DirectPeer]. No part is retried.
 // The limit has the same meaning as in [SplitText].
 func (in *Incoming) ReplyTextParts(ctx context.Context, text string, limit int) (TextPartsResult, error) {
-	if !in.canReply() {
+	if !in.CanReply() {
 		return TextPartsResult{}, ErrNotReplyable
 	}
 	return in.client.sendParts(ctx, in.replyChat, in, text, limit)

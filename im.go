@@ -43,23 +43,30 @@ func (c *Client) ListSessions(ctx context.Context, q im.SessionQuery) (im.Sessio
 }
 
 // SessionPages follows opaque cursors, including across empty pages.
+// Continuing beyond 10,000 pages or 32 MiB of request cursors reports
+// [ErrPaginationLimit]. Resume with the last valid page's NextCursor.
 // Stop iteration to avoid requesting another page.
 func (c *Client) SessionPages(ctx context.Context, q im.SessionQuery) iter.Seq2[im.SessionPage, error] {
 	return func(yield func(im.SessionPage, error) bool) {
 		next := q
-		seen := map[string]bool{next.Cursor: true}
-		for {
+		seen := make(map[string]bool)
+		remaining := maxQueryBytes
+		for range 10_000 {
+			if len(next.Cursor) > remaining {
+				break
+			}
+			remaining -= len(next.Cursor)
+			seen[next.Cursor] = true
 			page, err := c.ListSessions(ctx, next)
+			if err == nil && page.HasMore && (page.NextCursor == "" || seen[page.NextCursor]) {
+				page, err = im.SessionPage{}, ErrInvalidCursor
+			}
 			if !yield(page, err) || err != nil || !page.HasMore {
 				return
 			}
-			if page.NextCursor == "" || seen[page.NextCursor] {
-				yield(im.SessionPage{}, ErrInvalidCursor)
-				return
-			}
 			next.Cursor = page.NextCursor
-			seen[next.Cursor] = true
 		}
+		yield(im.SessionPage{}, ErrPaginationLimit)
 	}
 }
 
@@ -97,11 +104,10 @@ func (c *Client) MessagePages(ctx context.Context, q im.MessageQuery) iter.Seq2[
 		next := q
 		for {
 			page, err := c.ListMessages(ctx, next)
-			if !yield(page, err) || err != nil || !page.HasMore {
-				return
+			if err == nil && page.HasMore && (page.NextBefore <= 0 || next.Before != 0 && page.NextBefore >= next.Before) {
+				page, err = im.MessagePage{}, ErrInvalidCursor
 			}
-			if page.NextBefore <= 0 || (next.Before != 0 && page.NextBefore >= next.Before) {
-				yield(im.MessagePage{}, ErrInvalidCursor)
+			if !yield(page, err) || err != nil || !page.HasMore {
 				return
 			}
 			next.Before = page.NextBefore

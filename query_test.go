@@ -146,6 +146,34 @@ func TestQueryCanceledDuringRefresh(t *testing.T) {
 	assert.EqualValues(t, 1, reads.Load())
 }
 
+func TestRejectedRefreshIsNotReused(t *testing.T) {
+	t.Parallel()
+	var tokens atomic.Int32
+	attempts := make(chan string, 4)
+	c := newClient(t, newFakeServer(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cgi/v5/token" {
+			token := strconv.Itoa(int(tokens.Add(1)))
+			queryReply(t, w, 200, 0, `{"access_token":"`+token+`"}`)
+			return
+		}
+		token := r.Header.Get("xy-authorization")
+		attempts <- token
+		if token == "Bearer 3" {
+			queryReply(t, w, 200, 0, `{"sessions":[],"hasMore":false}`)
+			return
+		}
+		queryReply(t, w, 401, 70003, "{}")
+	}))
+	_, err := c.ListSessions(t.Context(), im.SessionQuery{})
+	require.Error(t, err)
+	_, err = c.ListSessions(t.Context(), im.SessionQuery{})
+	require.NoError(t, err)
+	require.Len(t, attempts, 3)
+	for _, want := range []string{"Bearer 1", "Bearer 2", "Bearer 3"} {
+		assert.Equal(t, want, <-attempts)
+	}
+}
+
 func TestQueryFailures(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

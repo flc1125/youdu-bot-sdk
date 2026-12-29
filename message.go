@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
@@ -44,6 +46,9 @@ func GroupChat(id string) Chat { return Chat{ID: id, Type: ChatGroup} }
 func (c Chat) validate() error {
 	if strings.TrimSpace(c.ID) == "" {
 		return errors.New("youdubot: chat ID is required")
+	}
+	if c.ID == "0" || strings.TrimSpace(c.ID) != c.ID || !utf8.ValidString(c.ID) || strings.ContainsFunc(c.ID, unicode.IsControl) {
+		return errors.New("youdubot: invalid chat ID")
 	}
 	if c.Type != ChatSingle && c.Type != ChatGroup {
 		return fmt.Errorf("youdubot: chat type must be %q or %q", ChatSingle, ChatGroup)
@@ -133,9 +138,12 @@ type Message struct {
 // parseMessage returns the message and a separate key for callback ordering.
 // The key may use legacy defaults and must never be used as a destination.
 func parseMessage(f wire.Frame, botGID wire.ID) (*Message, Chat, error) {
-	var body wire.Message
+	var body *wire.Message
 	if err := json.Unmarshal(f.Body, &body); err != nil {
 		return nil, Chat{}, fmt.Errorf("youdubot: decode message callback: %w", err)
+	}
+	if body == nil {
+		return nil, Chat{}, errors.New("youdubot: null message callback")
 	}
 	chat := Chat{ID: string(body.ChatID)}
 	// Preserve unfamiliar strings, but never infer a route from the sender.
@@ -175,7 +183,7 @@ func parseMessage(f wire.Frame, botGID wire.ID) (*Message, Chat, error) {
 		var budget mergeBudget
 		m.Merged = budget.parse(decoded, 1)
 	}
-	m.Text, m.Media = inboundContent(&body, m.Quote)
+	m.Text, m.Media = inboundContent(body, m.Quote)
 	m.Type = MessageType(strings.ToLower(string(body.MsgType)))
 	if m.Type == "" {
 		switch {

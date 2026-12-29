@@ -106,9 +106,11 @@ func main() {
 func onMessage(ctx context.Context, in *youdubot.Incoming) {
 	m := in.Message
 	_, direct := in.DirectPeer()
-	if m.Type == youdubot.MessageRevoke || (!direct && !m.Mentioned) {
+	if !in.CanReply() || m.Type == youdubot.MessageRevoke || (!direct && !m.Mentioned) {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	result, err := in.Reply(ctx, youdubot.Text("Got it"))
 	if err != nil {
 		slog.WarnContext(ctx, "reply failed", "request_id", result.RequestID, "error", err)
@@ -160,7 +162,7 @@ A callback can run before `Start` returns. Inside a callback, cancel the parent 
 
 `Run` and `Start` accept a `Handlers` value. Register `Message`, `Event` or both. Use `Handlers{}` for a send-only client. Unregistered callbacks skip the queue, including during authentication. Messages and events from the same chat run one at a time in arrival order. Different chats can run concurrently within the shared queue and concurrency limits.
 
-The message handler receives an `*Incoming` bound to the client that received the callback. Use `in.Reply` to reply and `in.KnowledgeBase()` to read as the original sender. The same handler can serve multiple clients.
+The message handler receives an `*Incoming` bound to the client that received the callback. Use `in.Reply` to reply and `in.KnowledgeBase()` to read as the original sender. If a task requires a reply, check `in.CanReply()` before doing the work. It checks the local binding and request ID. The server can still reject an expired context. The same handler can serve multiple clients.
 
 Use `m := in.Message` for the message data. Treat it as read-only. Retain just `m` for later processing so the client and its credentials can be released. Replacing the message pointer invalidates the binding. Creating an `Incoming` from stored data cannot restore it.
 
@@ -220,11 +222,11 @@ Change the message parameter to `*youdubot.Incoming`, read fields through `in.Me
 _, err := client.Send(ctx, youdubot.GroupChat(groupID), youdubot.Text("Sync complete"))
 ```
 
-Use `SingleChat(userID)` for a single chat and `GroupChat(chatID)` for a group chat. Always specify the chat type so that a group ID cannot be interpreted as a user ID.
+Use `SingleChat(userID)` for a single chat and `GroupChat(chatID)` for a group chat. Always specify the chat type so that a group ID cannot be interpreted as a user ID. IDs must be nonempty UTF-8, with no surrounding whitespace or control characters. The ID `"0"` is invalid.
 
 Outgoing text must be valid UTF-8 and contain at least one non-whitespace character. Invalid text fails before any part is sent.
 
-While no connection is ready, `Send`, `Reply`, `Upload` and `Download` wait for the connection to recover until `ctx` is done.
+After startup, `Send`, `Reply`, `Upload` and `Download` wait for a connection during reconnects. Give each operation a context deadline. The ACK timeout starts at the write and excludes waiting for a connection or a previous reply.
 
 ### Delivery results and expired replies
 
@@ -248,7 +250,7 @@ fmt.Println(result.Command, result.MessageID)
 | `youdubot.Unknown` | Write attempted, `RequestID` set, `AckCode == nil` | Wraps `ErrDeliveryUnknown` |
 | `youdubot.NotAttempted` | Zero value | Validation, connection or context error |
 
-Check `Outcome()` before inspecting the error chain. If the server rejects B with `1102` while A is pending, B is `Rejected`. A remains `Unknown` even if its error includes a `*ProtocolError` for the session.
+Log `result.Outcome()` as `accepted`, `rejected`, `unknown` or `not_attempted`. Check `Outcome()` before inspecting the error chain. If the server rejects B with `1102` while A is pending, B is `Rejected`. A remains `Unknown` even if its error includes a `*ProtocolError` for the session.
 
 `RequestID` correlates requests and ACKs. Multiple replies can share one callback request ID, so avoid using it as a global idempotency key. `MessageID` and `MessageUID` come only from `body.msgId` and `body.msgUid` in a successful ACK. Both may be empty. The result omits credentials and the raw frame. Acceptance does not guarantee that the recipient has read the message.
 
@@ -264,7 +266,7 @@ if err != nil {
 }
 ```
 
-The callback must explicitly supply a single or group chat and a nonempty, nonzero ID without surrounding whitespace. Changing `m.Chat` disables the fallback. If the route is unavailable, the original rejection is returned. Timeouts, disconnects and other rejection codes never trigger a resend.
+The callback must explicitly supply a single or group chat and a nonempty, nonzero ID without surrounding whitespace. Control characters and invalid UTF-8 are rejected. Changing `m.Chat` disables the fallback. For single chats, `in.DirectPeer()` must also confirm the original sender. If the route is unavailable, the original rejection is returned. Timeouts, disconnects and other rejection codes never trigger a resend.
 
 The result describes the last attempted write. If the direct send fails before writing, the result keeps the original `1202` rejection and `FallbackAttempted` stays false. Once the SDK attempts the direct write, `FallbackAttempted` is true and `Outcome()` describes that send. If both operations fail, `*FallbackError` exposes `Reply` and `Send`. Unwrapping it inspects the final send error.
 
@@ -303,7 +305,9 @@ if err != nil {
 _, err = client.Send(ctx, youdubot.SingleChat(userID), media)
 ```
 
-`Upload` streams files whose remaining length it can determine using `Len` or `io.Seeker`. If seeking fails to restore the original position, the upload stops before making an HTTP request. For inputs of unknown length, the SDK buffers the file in memory. Use `WithUploadBufferLimit(8 << 20)` to cap each such file at 8 MiB. The SDK reads up to one extra byte to detect overflow and rejects the entire file if it exceeds the limit.
+`Upload` streams files whose remaining length it can determine using `Len` or `io.Seeker`. If seeking fails to restore the original position, the upload stops before making an HTTP request. For inputs of unknown length, the SDK buffers up to 8 MiB per file by default. Configure a different limit with `WithUploadBufferLimit(16 << 20)` for 16 MiB or explicitly pass `0` for unlimited buffering. The SDK reads up to one extra byte to detect overflow and rejects the entire file if it exceeds the limit.
+
+A successful upload response must be a single JSON value of at most 1 MiB. The SDK accepts both `mediaId` and `data.mediaId`.
 
 The `Media` returned by `Upload` can be passed directly to `Send` or `Reply`. To download a received attachment:
 
@@ -332,6 +336,8 @@ func recentCount(ctx context.Context, client *youdubot.Client, sessionID string)
 }
 
 func sessionCount(ctx context.Context, client *youdubot.Client) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	count := 0
 	for page, err := range client.SessionPages(ctx, im.SessionQuery{}) {
 		if err != nil {
@@ -343,7 +349,9 @@ func sessionCount(ctx context.Context, client *youdubot.Client) (int, error) {
 }
 ```
 
-Use `ListSessions` and `ListMessages` for a single page. Both default to 50 results, with limits of 100 sessions and 200 messages. Select a session by its `ID` from the listing. Titles may be missing or duplicated. `SessionPages` and `MessagePages` follow `NextCursor` and `NextBefore` while `HasMore` is true, including across empty pages. Breaking out of the loop stops requests. Stalled cursors yield `ErrInvalidCursor`.
+Use `ListSessions` and `ListMessages` for a single page. Both default to 50 results, with limits of 100 sessions and 200 messages. Select a session by its `ID` from the listing. Titles may be missing or duplicated. `SessionPages` and `MessagePages` follow `NextCursor` and `NextBefore` while `HasMore` is true, including across empty pages. Breaking out of the loop stops requests. When `HasMore` is true, both iterators check the next cursor before returning the page. A missing, repeated or non-advancing cursor yields a zero page and `ErrInvalidCursor` once. Single-page methods leave cursor handling to the caller.
+
+`SessionPages` remembers previously requested cursors. Continuing past 10,000 pages or 32 MiB of request cursors returns `ErrPaginationLimit`. To resume, pass the last successful page's `NextCursor` in a new query. `MessagePages` only needs the previous numeric cursor.
 
 An empty array is a valid page. A missing or `null` array, or a `null` element within it, returns `ErrInvalidQueryResponse` and a zero page. Both iterators report the error once and stop. Previously returned pages remain usable.
 
@@ -395,17 +403,27 @@ func findDocumentTitle(ctx context.Context, reader *youdubot.KnowledgeBase, wiki
 }
 ```
 
-Each knowledge base listing requests 500 records per page. If page 100 still has a next cursor, continuing the iteration reports an error without requesting page 101. A repeated cursor returns `ErrInvalidCursor`. Both the iterator and the complete listing enforce the same 32 MiB limits on each response and on the combined raw records.
+Each knowledge base listing requests 500 records per page. Continuing past 100 pages or 32 MiB of cursor data reports `ErrPaginationLimit` without requesting another page. A repeated cursor returns `ErrInvalidCursor`. Both the iterator and the complete listing enforce the same 32 MiB limits on each response and on the combined raw records.
 
 `ReadDocuments(ctx, ids)` reads up to 200 documents sequentially in input order. Check both the returned error and each item's `Err`. A document response with `70007` or HTTP 500 plus `70004` leaves that item's content and `Raw` empty and lets the batch continue. Token acquisition and refresh failures always stop the batch, even with those same codes. A batch error returns only the items completed before the failure.
 
 #### Query errors
 
-`*QueryError` carries the HTTP status and `xy-status-code` without the response body. A token error (`70003`) triggers at most one refresh and retry. Access denial (`70004`), rate limiting (`70006`) and missing resources (`70007`) do not trigger retries. The SDK rejects redirects. `ErrInvalidQueryResponse` covers invalid responses and the 32 MiB limit per response or accumulated knowledge base result.
+`*QueryError` carries the HTTP status and `xy-status-code` without the response body. Concurrent readers share an in-flight token exchange, including failures. Each caller can cancel independently. When a read returns `CodeAccessTokenInvalid`, the SDK discards that token and retries the read at most once. A second rejection also evicts the rejected replacement. Other codes do not trigger retries. The SDK rejects redirects. `ErrInvalidQueryResponse` covers invalid responses and the 32 MiB limit per response or accumulated knowledge base result.
+
+| V5 code | Constant |
+| --- | --- |
+| 70001 | `CodeInvalidArgument` |
+| 70002 | `CodeServiceUnavailable` |
+| 70003 | `CodeAccessTokenInvalid` |
+| 70004 | `CodeAccessDenied` |
+| 70005 | `CodeInternalError` |
+| 70006 | `CodeRateLimited` |
+| 70007 | `CodeResourceNotFound` |
 
 ### Session events
 
-Set `Handlers.Event` to receive session events. The [event-only example](example_events_test.go) logs the chat ID and version. When caching titles, compare `Event.Version` within the same chat to detect stale updates. Use `Event.Time` when no version is available. Missing fields have their zero values.
+Set `Handlers.Event` to receive session events. The [event-only example](example_events_test.go) logs the chat ID and version. When caching titles, compare `Event.Version` within the same chat to detect stale updates. Use `Event.Time` when no version is available. Missing fields have their zero values. In particular, a missing or empty `data.type` gives `ChatUnknown`. The SDK skips message and event callbacks with a null body.
 
 ```go
 return client.Run(ctx, youdubot.Handlers{
@@ -458,13 +476,13 @@ client, err := youdubot.New("10.0.0.8", botID, secret,
 | --- | --- | --- |
 | `WithTLSConfig` | System CAs and Youdu CAs | See [TLS](#tls) below. |
 | `WithDevice` | Detected automatically | Device information reported during authentication, shown in Youdu as the machine the bot runs on. |
-| `WithLogger` | Discard | A `*slog.Logger` that records connections, reconnects, drops and similar events. |
+| `WithLogger` | Discard | A `*slog.Logger` for asynchronous diagnostics. Each run buffers up to 32 log entries. Excess entries and pending entries at shutdown may be dropped. A blocked handler can finish after shutdown. |
 | `WithHeartbeat` | 30s, 15s | Interval between heartbeats, and how long to wait for a response before reconnecting. |
 | `WithStartupTimeout` | 0 (disabled) | Total time for the first authentication, including dial attempts and retry delays. Reconnects after success are unaffected. |
 | `WithAckTimeout` | 5s | Time limit for each send, from the write until the ACK arrives. |
 | `WithMaxConcurrency` | 16 | Maximum number of handlers running at once. |
 | `WithQueueSize` | 256 | Maximum number of received messages not yet handled. New messages beyond the limit are dropped. |
-| `WithUploadBufferLimit` | 0 (unlimited) | Maximum file size in bytes for uploads of unknown length. Known-length uploads stream directly. |
+| `WithUploadBufferLimit` | 8 MiB (0 disables the limit) | Maximum file size in bytes for uploads of unknown length. Known-length uploads stream directly. |
 
 The startup timeout and upload buffer limit must be nonnegative. Other durations and limits must be positive. `New` rejects invalid values and nil options.
 
@@ -474,10 +492,10 @@ The startup timeout and upload buffer limit must be nonnegative. Other durations
 
 `client.Send` and `in.Reply` return a nil error only after the server acknowledges the message.
 
-- **Multiple replies to one message** are sent one at a time in call order, and can be made from multiple goroutines. If a reply's ACK is still outstanding when the next reply starts, the SDK reconnects before sending it.
+- **Concurrent replies** on one connection allow one outstanding write per request ID, even across distinct callbacks with that ID. Waiting callers can cancel before writing. Different request IDs can proceed independently. If a write timed out or was canceled and the ACK has yet to arrive, the SDK reconnects before reusing that ID.
 - **Late reply ACKs** consume one slot per timed-out or canceled reply after a write. A matching ACK releases the slot. The SDK currently keeps up to 1,024 such slots per connection, separate from active requests. If another slot is needed, it reconnects. Other writes without an ACK can return `Unknown` and are never resent automatically.
 - **Replies stay bound to the receiving client** across reconnects. Copies of the same `Incoming` share the reply lock.
-- **Backlog and drops**: when the backlog exceeds the queue size set by `WithQueueSize`, new messages are dropped and counted in `Status().Dropped`. Backlog never delays heartbeats or ACKs.
+- **Backlog and drops**: when the backlog exceeds the queue size set by `WithQueueSize`, new messages are dropped and counted in `Status().Dropped`. Slow log handlers do not block heartbeats or ACKs. Lost log entries do not affect this count.
 - **Deduplication** is up to the application. Redeliveries reach the handler. Prefer `Message.UID`, then fall back to `Message.ID`. Skip empty and `"0"` keys. Scope keys to the bot and chat, and bound the retention window. See the [batch example](metadata_test.go).
 
 | Error | Meaning and handling |

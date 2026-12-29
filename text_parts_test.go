@@ -15,6 +15,32 @@ import (
 	youdubot "github.com/flc1125/youdu-bot-sdk"
 )
 
+func FuzzSplitText(f *testing.F) {
+	f.Add("前😀 \n\n后", uint8(2))
+	f.Add("\xff", uint8(0))
+	f.Add("😀", uint8(1))
+	f.Add("", uint8(1))
+	f.Fuzz(func(t *testing.T, text string, limit uint8) {
+		parts, err := youdubot.SplitText(text, int(limit))
+		tooSmall := limit == 1 && strings.IndexFunc(text, func(r rune) bool { return utf16.RuneLen(r) > 1 }) >= 0
+		if !utf8.ValidString(text) || tooSmall {
+			require.Error(t, err)
+			assert.Nil(t, parts)
+			return
+		}
+		require.NoError(t, err)
+		require.Equal(t, text, strings.Join(parts, ""))
+		maxUnits := int(limit)
+		if maxUnits == 0 {
+			maxUnits = youdubot.DefaultTextLimit
+		}
+		for _, part := range parts {
+			require.True(t, utf8.ValidString(part))
+			require.LessOrEqual(t, len(utf16.Encode([]rune(part))), maxUnits)
+		}
+	})
+}
+
 func TestSplitText(t *testing.T) {
 	t.Parallel()
 	full := strings.Repeat("汉", 4000)
@@ -205,6 +231,8 @@ func TestReplyTextPartsRequiresRouteOnlyForMultipleParts(t *testing.T) {
 		{"missing chat ID", `{"chatType":"single","from":{"userId":"42"}}`, false},
 		{"missing chat type", `{"chatId":"42"}`, false},
 		{"changed chat", textMessage, true},
+		{"missing sender", `{"chatType":"single","chatId":"42"}`, false},
+		{"conflicting sender", `{"chatType":"single","chatId":"42","from":{"userId":43}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

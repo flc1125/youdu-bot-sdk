@@ -97,7 +97,8 @@ func (m Media) wire() wire.Media {
 // if its length can be determined through Len or [io.Seeker]. If seeking
 // cannot restore the original position, Upload fails before sending the file.
 // For unknown lengths it buffers r in memory, checking ctx between reads.
-// When [WithUploadBufferLimit] sets a positive limit, Upload reads at most
+// The default limit for unknown lengths is 8 MiB. [WithUploadBufferLimit]
+// overrides it. With a positive limit, Upload reads at most
 // one byte past it and rejects oversized inputs before making an upload request.
 // A blocked read must return before buffering can observe cancellation.
 func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.Reader) (Media, error) {
@@ -134,15 +135,20 @@ func (c *Client) Upload(ctx context.Context, kind MediaKind, name string, r io.R
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return Media{}, fmt.Errorf("youdubot: upload: %w", err)
+		return Media{}, &requestError{operation: "upload", cause: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return Media{}, &MediaHTTPError{Operation: "upload", HTTPStatus: resp.StatusCode}
 	}
+	const responseLimit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+	if err != nil {
+		return Media{}, fmt.Errorf("youdubot: read upload response: %w", err)
+	}
 	var result wire.Upload
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return Media{}, fmt.Errorf("youdubot: decode upload response: %w", err)
+	if len(data) > responseLimit || json.Unmarshal(data, &result) != nil {
+		return Media{}, errors.New("youdubot: decode upload response: invalid or oversized response")
 	}
 	if result.Code != nil && *result.Code != wire.CodeOK {
 		return Media{}, &ProtocolError{Command: "upload", Code: *result.Code, Message: result.Msg}
@@ -184,7 +190,7 @@ func (c *Client) Download(ctx context.Context, m Media) (io.ReadCloser, error) {
 	req.Header.Set("X-Token", cn.token)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("youdubot: download: %w", err)
+		return nil, &requestError{operation: "download", cause: err}
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()

@@ -423,6 +423,50 @@ func TestCanceledReplyDoesNotReusePendingRequestID(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestLateAckOverflowReconnects(t *testing.T) {
+	t.Parallel()
+	var connections atomic.Int32
+	written := make(chan struct{})
+	server := newFakeServer(t, func(s fakeSocket) {
+		switch connections.Add(1) {
+		case 1:
+			if _, ok := s.accept(map[string]any{"token": "first"}); !ok || !s.message("cb", textMessage) {
+				return
+			}
+			reply, ok := s.read()
+			if !ok {
+				return
+			}
+			assert.Equal(t, "respond_msg", reply.Cmd)
+			close(written)
+			s.confirmBarrier()
+		case 2:
+			if auth, ok := s.accept(map[string]any{"token": "second"}); ok {
+				assert.Equal(t, "reconnect", auth.Cmd)
+				s.confirmBarrier() // The unacknowledged reply must not be resent.
+			}
+		default:
+			t.Error("unexpected additional reconnect")
+		}
+	}, nil)
+	rec := newRecorder()
+	h := start(t, server, rec.handlers())
+	in := receive(t, h.ctx, rec.messages)
+	youdubot.FillLateACKs(h.client)
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- in.Reply(ctx, youdubot.Text("reply")) }()
+	receive(t, h.ctx, written)
+	h.sendBarrier(t) // Finish the write before canceling the wait for its ACK.
+	cancel()
+	err := receive(t, h.ctx, done)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, youdubot.OutcomeUnknown, deliveryFailure(t, err).Outcome)
+	require.Eventually(t, func() bool { return connections.Load() == 2 }, 3*time.Second, time.Millisecond)
+	h.sendBarrier(t)
+}
+
 func TestTimedOutReplyKeepsConnection(t *testing.T) {
 	t.Parallel()
 

@@ -6,11 +6,16 @@ import (
 	"github.com/flc1125/youdu-bot-sdk/internal/wire"
 )
 
+// Only abandoned replies count against this limit, never live requests.
+const maxLateReplyACKs = 1024
+
 // ackRouter permits one outstanding write per request ID on this socket.
 // A nil entry absorbs a late ACK and prevents reuse until then.
 type ackRouter struct {
 	mu      sync.Mutex
 	waiting map[string]*ackWaiter
+	late    int
+	retired bool
 }
 
 type ackWaiter struct {
@@ -24,6 +29,9 @@ type ackWaiter struct {
 func (r *ackRouter) register(reqID string) (*ackWaiter, <-chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.retired {
+		return nil, nil
+	}
 	if w, ok := r.waiting[reqID]; ok {
 		if w == nil {
 			return nil, nil
@@ -45,12 +53,17 @@ func (r *ackRouter) deliver(f wire.Frame) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := f.Headers.ReqID
-	w := r.waiting[id]
-	delete(r.waiting, id)
-	if w != nil {
-		w.ack <- f
-		w.release()
+	w, ok := r.waiting[id]
+	if !ok {
+		return
 	}
+	delete(r.waiting, id)
+	if w == nil {
+		r.late--
+		return
+	}
+	w.ack <- f
+	w.release()
 }
 
 func (w *ackWaiter) release() {
@@ -60,20 +73,31 @@ func (w *ackWaiter) release() {
 }
 
 // abandon stops waiting and returns an ACK that won the race with
-// cancellation, if any. A tombstone keeps the ID reserved for a late ACK.
-func (r *ackRouter) abandon(w *ackWaiter, tombstone bool) *wire.Frame {
+// cancellation, if any. On overflow the caller must close the socket to
+// wake all outstanding requests before any reserved ID can be reused.
+func (r *ackRouter) abandon(w *ackWaiter, tombstone bool) (arrived *wire.Frame, overflow bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	select {
 	case f := <-w.ack:
-		return &f
+		return &f, false
 	default:
 	}
-	w.release()
-	if tombstone {
-		r.waiting[w.reqID] = nil
-	} else {
-		delete(r.waiting, w.reqID)
+	if r.retired {
+		return nil, false
 	}
-	return nil
+	w.release()
+	switch {
+	case !tombstone:
+		delete(r.waiting, w.reqID)
+	case r.late == maxLateReplyACKs:
+		r.retired = true
+		r.waiting = nil
+		r.late = 0
+		return nil, true
+	default:
+		r.waiting[w.reqID] = nil
+		r.late++
+	}
+	return nil, false
 }

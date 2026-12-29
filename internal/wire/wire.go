@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -211,7 +211,7 @@ func (id *ID) UnmarshalJSON(data []byte) error {
 }
 
 // Int accepts an int64. An empty string and null decode as 0. Decimal and
-// exponent notation must give an integer that float64 represents exactly.
+// exponent notation must give an exact integer with magnitude below 2^53.
 type Int int64
 
 // UnmarshalJSON implements [json.Unmarshaler].
@@ -228,12 +228,51 @@ func (n *Int) UnmarshalJSON(data []byte) error {
 		*n = Int(v)
 		return nil
 	}
-	f, err := strconv.ParseFloat(string(id), 64)
-	if err != nil || f != math.Trunc(f) || math.Abs(f) >= 1<<53 {
+	v, ok := decimalInt(string(id))
+	if !ok {
 		return errors.New("wire: expected an integer")
 	}
-	*n = Int(f)
+	*n = Int(v)
 	return nil
+}
+
+// decimalInt shifts the decimal point using digits so a fraction cannot
+// round to an integer or underflow to zero.
+func decimalInt(s string) (int64, bool) {
+	var exponent int64
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		var err error
+		exponent, err = strconv.ParseInt(s[i+1:], 10, 32)
+		if err != nil {
+			return 0, false
+		}
+		s = s[:i]
+	}
+	negative := strings.HasPrefix(s, "-")
+	if negative || strings.HasPrefix(s, "+") {
+		s = s[1:]
+	}
+	whole, fraction, _ := strings.Cut(s, ".")
+	digits := whole + fraction
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return 0, false
+	}
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return 0, true
+	}
+	width := int64(len(digits)-len(fraction)) + exponent
+	digits = strings.TrimRight(digits, "0")
+	// Every significant digit must be left of the point. Bound the width
+	// before padding, even when the input has a very large exponent.
+	if width < int64(len(digits)) || width > 16 {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(digits+strings.Repeat("0", int(width)-len(digits)), 10, 64)
+	if negative {
+		v = -v
+	}
+	return v, err == nil && v > -(1<<53) && v < 1<<53
 }
 
 // NewRequestID returns a request ID in the official plugin's format: <prefix>_<unix millis>_<random hex>.

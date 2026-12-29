@@ -84,22 +84,70 @@ func (h *handlers) wants(cmd string) bool {
 	}
 }
 
-func (c *Client) dispatchMessage(d *dispatcher, key Chat, reqID string, m *Message) {
-	if m.Type == messageRevoke {
-		r := &Revocation{ID: m.ID, UID: m.UID, Chat: m.Chat, Sender: m.Sender, Time: m.Time, Raw: m.Raw}
-		submit(c, d, key, wire.CmdMessage, c.handlers.revoke, r)
+// inboundCallback is decoded once, even when it arrives before authentication.
+type inboundCallback struct {
+	key   Chat // orders callbacks, even when the destination is ambiguous
+	route Chat // only set for a verified destination
+	reqID string
+	msg   *Message
+	event *SessionEvent
+}
+
+func (c *Client) decodeCallback(f wire.Frame, gid wire.ID) (inboundCallback, bool) {
+	var cb inboundCallback
+	var err error
+	if f.Cmd == wire.CmdEvent {
+		cb.event, err = parseEvent(f)
+	} else {
+		cb.reqID = f.Headers.ReqID
+		cb.msg, cb.key, err = parseMessage(f, gid)
+	}
+	if err != nil {
+		c.log(slog.LevelWarn, "youdubot: ignored malformed callback", "cmd", f.Cmd)
+		return inboundCallback{}, false
+	}
+	if m := cb.msg; m != nil && m.Chat.validate() == nil && (m.Chat.Type == ChatGroup || m.Chat.ID == m.Sender.UserID) {
+		cb.route = m.Chat
+	}
+	return cb, true
+}
+
+func (cb *inboundCallback) hasHandler(h *handlers) bool {
+	switch {
+	case cb.event != nil:
+		return h.session != nil
+	case cb.msg.Type == messageRevoke:
+		return h.revoke != nil
+	default:
+		return cb.messageHandler(h) != nil
+	}
+}
+
+func (cb *inboundCallback) messageHandler(h *handlers) func(context.Context, *Incoming) error {
+	if cb.msg.Mentioned || cb.route.Type == ChatSingle {
+		return h.message
+	}
+	return h.ambient
+}
+
+func (c *Client) dispatch(d *dispatcher, cb inboundCallback) {
+	if e := cb.event; e != nil {
+		submit(c, d, e.dispatchKey(), wire.CmdEvent, c.handlers.session, e)
 		return
 	}
-	in := &Incoming{Message: *m, client: c, reqID: reqID, senderID: m.Sender.UserID, replying: make(chan struct{}, 1)}
-	// A direct send needs a chat that the server identified explicitly.
-	if m.Chat.validate() == nil && (m.Chat.Type == ChatGroup || m.Chat.ID == in.senderID) {
-		in.route = m.Chat
+	m := cb.msg
+	if m.Type == messageRevoke {
+		r := &Revocation{ID: m.ID, UID: m.UID, Chat: m.Chat, Sender: m.Sender, Time: m.Time, Raw: m.Raw}
+		submit(c, d, cb.key, wire.CmdMessage, c.handlers.revoke, r)
+		return
 	}
-	fn := c.handlers.ambient
-	if m.Mentioned || in.route.Type == ChatSingle {
-		fn = c.handlers.message
+	if fn := cb.messageHandler(&c.handlers); fn != nil {
+		in := &Incoming{
+			Message: *m, client: c, reqID: cb.reqID, senderID: m.Sender.UserID,
+			route: cb.route, replying: make(chan struct{}, 1),
+		}
+		submit(c, d, cb.key, wire.CmdMessage, fn, in)
 	}
-	submit(c, d, key, wire.CmdMessage, fn, in)
 }
 
 func submit[T any](c *Client, d *dispatcher, key Chat, cmd string, fn func(context.Context, *T) error, arg *T) {

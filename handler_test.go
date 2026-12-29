@@ -79,6 +79,104 @@ func TestUnregisteredKindsAreIgnored(t *testing.T) {
 	assert.Zero(t, client.Status().Dropped, "ignored callbacks take no queue space")
 }
 
+func TestStartupQueueFiltersByHandler(t *testing.T) {
+	t.Parallel()
+	const (
+		direct  = `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"direct"}}`
+		ambient = `{"chatType":"group","chatId":"g","text":{"content":"ambient"}}`
+		other   = `{"chatType":"group","chatId":"g","raw":{"decoded":{"atUser":[72]}}}`
+		revoke  = `{"chatType":"group","chatId":"g","raw":{"push":{"Msg":{"msgType":31}}},"msgId":"revoked"}`
+	)
+	for _, tc := range []struct {
+		name, ignored, kept, want string
+	}{
+		{"ordinary group before direct", ambient, direct, "direct"},
+		{"malformed before direct", `null`, direct, "direct"},
+		{"revocation before direct", revoke, direct, "direct"},
+		{"unverified sender before direct", `{"chatType":"single","chatId":"42","from":{"userId":43}}`, direct, "direct"},
+		{"everyone before mention", `{"chatType":"group","raw":{"decoded":{"atUser":[1]}}}`, textMessage, "hello"},
+		{"other mention before direct", other, direct, "direct"},
+		{"other mention before bot mention", other, textMessage, "hello"},
+		{"bot mention before ambient", textMessage, ambient, "ambient"},
+		{"direct before revocation", direct, revoke, "revoked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := newFakeServer(t, func(s fakeSocket) {
+				auth, ok := s.read()
+				if ok && s.message("ignored", tc.ignored) && s.message("kept", tc.kept) &&
+					s.ack(auth, 0, map[string]any{"token": "session", "gid": 71}) {
+					s.drain()
+				}
+			}, nil)
+			c := newClient(t, server, youdubot.WithQueueSize(1))
+			got := make(chan string, 2)
+			record := func(_ context.Context, in *youdubot.Incoming) error { got <- in.Text; return nil }
+			switch tc.kept {
+			case revoke:
+				c.OnRevoke(func(_ context.Context, r *youdubot.Revocation) error { got <- r.ID; return nil })
+			case ambient:
+				c.OnAmbient(record)
+			default:
+				c.OnMessage(record)
+			}
+			h := run(t, c, handlers{})
+			require.NoError(t, c.WaitReady(h.ctx))
+			require.Zero(t, c.Status().Dropped)
+			assert.Equal(t, tc.want, receive(t, h.ctx, got))
+		})
+	}
+}
+
+func TestStartupQueuePreservesFirstMatchingCallback(t *testing.T) {
+	t.Parallel()
+	server := newFakeServer(t, func(s fakeSocket) {
+		auth, ok := s.read()
+		if ok && s.message("other", `{"chatType":"group","raw":{"decoded":{"atUser":[72]}}}`) &&
+			s.message("first", textMessage) &&
+			s.message("second", `{"chatType":"single","chatId":"42","from":{"userId":42},"text":{"content":"second"}}`) &&
+			s.ack(auth, 0, map[string]any{"token": "session", "gid": 71}) {
+			s.drain()
+		}
+	}, nil)
+	c := newClient(t, server, youdubot.WithQueueSize(1))
+	got := make(chan *youdubot.Incoming, 2)
+	c.OnMessage(func(_ context.Context, in *youdubot.Incoming) error { got <- in; return nil })
+	h := run(t, c, handlers{})
+	in := receive(t, h.ctx, got)
+	assert.True(t, in.Mentioned)
+	assert.Equal(t, "hello", in.Text)
+	assert.EqualValues(t, 1, c.Status().Dropped)
+}
+
+func TestStartupQueueBoundsUnresolvedMentions(t *testing.T) {
+	t.Parallel()
+	server := newFakeServer(t, func(s fakeSocket) {
+		auth, ok := s.read()
+		if !ok {
+			return
+		}
+		for range 20 {
+			if !s.message("mention", `{"chatType":"group","raw":{"decoded":{"atUser":[71]}}}`) {
+				return
+			}
+		}
+		if s.message("direct", `{"chatType":"single","chatId":"42","from":{"userId":42}}`) &&
+			s.ack(auth, 0, map[string]any{"token": "session"}) {
+			s.drain()
+		}
+	}, nil)
+	c := newClient(t, server, youdubot.WithQueueSize(1), youdubot.WithMaxFrameSize(256))
+	got := make(chan *youdubot.Incoming, 1)
+	c.OnMessage(func(_ context.Context, in *youdubot.Incoming) error { got <- in; return nil })
+	h := run(t, c, handlers{})
+	// Without a bot ID, none of the group mentions can go to OnMessage.
+	// The staging limit must still leave room for the verified direct chat.
+	in := receive(t, h.ctx, got)
+	assert.Equal(t, youdubot.SingleChat("42"), in.Chat)
+	assert.Positive(t, c.Status().Dropped)
+}
+
 func TestRegistrationPanics(t *testing.T) {
 	t.Parallel()
 	message := func(context.Context, *youdubot.Incoming) error { return nil }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -77,7 +78,7 @@ func (cn *conn) roundTrip(ctx context.Context, cmd string, w *ackWaiter, body wi
 	if err := wsjson.Write(ctx, cn.ws, req); err != nil {
 		failure := unknown(err)
 		cn.close(failure.Err)
-		if f := cn.acks.abandon(w, false); f != nil {
+		if f, _ := cn.acks.abandon(w, false); f != nil {
 			return acknowledged(cmd, w.reqID, *f)
 		}
 		return Receipt{}, failure
@@ -92,13 +93,17 @@ func (cn *conn) roundTrip(ctx context.Context, cmd string, w *ackWaiter, body wi
 		cause = fmt.Errorf("connection closed: %w", context.Cause(cn.ctx))
 	}
 	// Replies reuse the callback's reqId. Keep track of the pending ACK before allowing reuse.
-	if f := cn.acks.abandon(w, cmd == wire.CmdRespond && cn.ctx.Err() == nil); f != nil {
+	f, overflow := cn.acks.abandon(w, cmd == wire.CmdRespond && cn.ctx.Err() == nil)
+	if f != nil {
 		return acknowledged(cmd, w.reqID, *f)
+	}
+	if overflow {
+		cn.close(errors.New("youdubot: too many pending reply ACKs"))
 	}
 	return Receipt{}, unknown(cause)
 }
 
-func (c *Client) connect(ctx context.Context, prev identity) (*conn, []wire.Frame, error) {
+func (c *Client) connect(ctx context.Context, prev identity) (*conn, []inboundCallback, error) {
 	dialCtx, cancelDial := context.WithTimeout(ctx, connectTimeout)
 	ws, _, err := websocket.Dial(dialCtx, c.cfg.ep.socket, &websocket.DialOptions{HTTPClient: c.http}) //nolint:bodyclose // Dial manages the handshake response body.
 	cancelDial()
@@ -119,7 +124,7 @@ func (c *Client) connect(ctx context.Context, prev identity) (*conn, []wire.Fram
 
 // authenticate sends subscribe or reconnect and waits for the ACK. Callbacks that arrive earlier are held back,
 // because telling whether a group message mentions the bot requires the gid from the ACK.
-func (c *Client) authenticate(ctx context.Context, ws *websocket.Conn, prev identity) (identity, []wire.Frame, error) {
+func (c *Client) authenticate(ctx context.Context, ws *websocket.Conn, prev identity) (identity, []inboundCallback, error) {
 	device := c.cfg.device.wire()
 	cmd, body := wire.CmdSubscribe, any(wire.Subscribe{BotID: c.cfg.botID, Secret: c.cfg.secret, Device: device})
 	if prev.token != "" {
@@ -129,7 +134,7 @@ func (c *Client) authenticate(ctx context.Context, ws *websocket.Conn, prev iden
 	if err := wsjson.Write(ctx, ws, wire.Request{Cmd: cmd, Headers: wire.Headers{ReqID: reqID}, Body: body}); err != nil {
 		return identity{}, nil, fmt.Errorf("youdubot: send %s: %w", cmd, err)
 	}
-	var early []wire.Frame
+	var early startupQueue
 	for {
 		f, err := c.readFrame(ctx, ws)
 		if err != nil {
@@ -137,16 +142,76 @@ func (c *Client) authenticate(ctx context.Context, ws *websocket.Conn, prev iden
 		}
 		switch {
 		case f.Cmd == wire.CmdMessage || f.Cmd == wire.CmdEvent:
-			if len(early) < c.cfg.queueSize {
-				early = append(early, f)
-			} else {
-				c.dropped(f.Cmd)
-			}
+			early.add(c, f)
 		case f.Headers.ReqID == reqID:
 			id, err := parseAuth(cmd, f, prev)
-			return id, early, err
+			if err != nil {
+				return identity{}, nil, err
+			}
+			return id, early.resolve(c, id.gid), nil
 		}
 	}
+}
+
+// startupQueue preserves arrival order while the bot's user ID is unknown.
+// Only group mentions may need the authentication ACK to choose a handler.
+type startupQueue struct {
+	items      []inboundCallback
+	confirmed  int
+	extraBytes int64
+}
+
+func (q *startupQueue) add(c *Client, f wire.Frame) {
+	cb, ok := c.decodeCallback(f, "")
+	if !ok {
+		return
+	}
+	h, m := &c.handlers, cb.msg
+	if m != nil && len(m.MentionedUserIDs) > 0 && (h.message == nil) != (h.ambient == nil) {
+		// Keep unresolved mentions separate from confirmed callbacks. Allow
+		// one frame's worth of extra candidates for small callback queues.
+		if len(q.items)-q.confirmed >= c.cfg.queueSize {
+			size := int64(len(f.Body) + len(cb.reqID))
+			if size > c.cfg.maxFrameSize-q.extraBytes {
+				c.dropped(f.Cmd)
+				return
+			}
+			q.extraBytes += size
+		}
+	} else {
+		if !cb.hasHandler(h) {
+			return
+		}
+		if q.confirmed >= c.cfg.queueSize {
+			c.dropped(f.Cmd)
+			return
+		}
+		q.confirmed++
+	}
+	q.items = append(q.items, cb)
+}
+
+func (q *startupQueue) resolve(c *Client, gid wire.ID) []inboundCallback {
+	ready := q.items[:0]
+	for _, cb := range q.items {
+		cmd := wire.CmdEvent
+		if m := cb.msg; m != nil {
+			cmd = wire.CmdMessage
+			if len(m.MentionedUserIDs) > 0 {
+				m.Mentioned = slices.Contains(m.MentionedUserIDs, string(gid))
+				if !cb.hasHandler(&c.handlers) {
+					continue
+				}
+			}
+		}
+		if len(ready) == c.cfg.queueSize {
+			c.dropped(cmd)
+			continue
+		}
+		ready = append(ready, cb)
+	}
+	clear(q.items[len(ready):])
+	return ready
 }
 
 func parseAuth(cmd string, f wire.Frame, prev identity) (identity, error) {
@@ -172,7 +237,7 @@ func parseAuth(cmd string, f wire.Frame, prev identity) (identity, error) {
 }
 
 // serve handles every frame on a connection until it closes, and returns the reason it closed.
-func (c *Client) serve(cn *conn, early []wire.Frame, d *dispatcher) error {
+func (c *Client) serve(cn *conn, early []inboundCallback, d *dispatcher) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { c.heartbeat(cn) })
 	cn.close(c.receive(cn, early, d))
@@ -180,11 +245,9 @@ func (c *Client) serve(cn *conn, early []wire.Frame, d *dispatcher) error {
 	return context.Cause(cn.ctx)
 }
 
-func (c *Client) receive(cn *conn, early []wire.Frame, d *dispatcher) error {
-	for _, f := range early {
-		if err := c.handle(cn, f, d); err != nil {
-			return err
-		}
+func (c *Client) receive(cn *conn, early []inboundCallback, d *dispatcher) error {
+	for _, cb := range early {
+		c.dispatch(d, cb)
 	}
 	for {
 		f, err := c.readFrame(cn.ctx, cn.ws)
@@ -200,20 +263,10 @@ func (c *Client) receive(cn *conn, early []wire.Frame, d *dispatcher) error {
 // handle must not block: the read loop also processes ACKs and Pongs, so callbacks are handed to the dispatcher.
 func (c *Client) handle(cn *conn, f wire.Frame, d *dispatcher) error {
 	switch f.Cmd {
-	case wire.CmdMessage:
-		m, dispatchKey, err := parseMessage(f, cn.gid)
-		if err != nil {
-			c.log(slog.LevelWarn, "youdubot: ignored malformed callback", "cmd", f.Cmd)
-			return nil
+	case wire.CmdMessage, wire.CmdEvent:
+		if cb, ok := c.decodeCallback(f, cn.gid); ok {
+			c.dispatch(d, cb)
 		}
-		c.dispatchMessage(d, dispatchKey, f.Headers.ReqID, m)
-	case wire.CmdEvent:
-		e, err := parseEvent(f)
-		if err != nil {
-			c.log(slog.LevelWarn, "youdubot: ignored malformed callback", "cmd", f.Cmd)
-			return nil
-		}
-		submit(c, d, e.dispatchKey(), f.Cmd, c.handlers.session, e)
 	default:
 		if f.Code == nil {
 			return nil

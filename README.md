@@ -121,7 +121,7 @@ Register callbacks before starting the client. Each takes one function that retu
 | `OnSession` | Session changes, such as the bot joining a group or a group being renamed |
 | `OnError` | Errors returned by the callbacks above, and their panics as a `*PanicError` |
 
-- Callbacks without a function are ignored and take no queue space.
+- Callbacks without a function are ignored and take no queue space. Before authentication, group mentions that need the bot's user ID to select a handler are buffered separately. If that buffer fills, further candidates count toward `Status().Dropped`.
 - Callbacks of all kinds from one chat run one at a time in arrival order. Different chats can run concurrently.
 - Registering a nil function, the same callback twice, or a callback after startup panics.
 - Without `OnError`, errors and panics go to the `WithLogger` logger, or to `slog.Default()` if there is none. A failed callback is never retried.
@@ -264,14 +264,19 @@ for session, err := range bot.IM().AllSessions(ctx) {
 
 ### Knowledge base
 
-`in.KB()` reads with the access of the message's sender. It needs the `kb:read` permission. Permission for one sender does not establish access for everyone in a group.
+`in.KB()` reads with the access of the message's sender. It needs the `kb:read` permission. Other group members may lack access to the document. Like the [handbook example](example_knowledge_base_test.go), check for a direct chat inside `OnMessage` before reading or replying.
 
 ```go
-doc, err := in.KB().ReadDocument(ctx, docID)
-if err != nil {
-	return err
-}
-return in.Reply(ctx, youdubot.Text(doc.Markdown), youdubot.WithSplit(0))
+bot.OnMessage(func(ctx context.Context, in *youdubot.Incoming) error {
+	if in.Chat.Type != youdubot.ChatSingle || in.Text != "/handbook" {
+		return nil
+	}
+	doc, err := in.KB().ReadDocument(ctx, docID)
+	if err != nil {
+		return err
+	}
+	return in.Reply(ctx, youdubot.Text(doc.Markdown), youdubot.WithSplit(0))
+})
 ```
 
 | Method | Result |
@@ -319,7 +324,7 @@ The V5 requests follow [Youdu CLI](https://www.npmjs.com/package/@youdu/cli) 202
 
 The server can deliver a callback more than once, and the SDK passes each one on. Deduplicate by `Message.UID`, or `Message.ID` if that is empty. Skip empty and `"0"` keys, and scope them to the bot and chat. See the [batch example](metadata_test.go).
 
-Replies to one callback share a request ID, so they are sent one at a time. If a reply times out with its ACK still pending, the client reconnects before reusing the ID. Other messages in flight then fail with `OutcomeUnknown`.
+Replies to one callback share a request ID, so they are sent one at a time. If a reply times out with its ACK still pending, the client reconnects before reusing the ID. It also reconnects if more than 1,024 replies on one connection are waiting for late ACKs. Other messages in flight then fail with `OutcomeUnknown`.
 
 Error strings omit the server's own diagnostics, which may contain private data. They remain available in `ProtocolError.Message`.
 
